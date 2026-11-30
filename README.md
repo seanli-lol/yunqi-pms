@@ -4,7 +4,7 @@
 
 **单体酒店 PMS，支持多酒店数据隔离 · Apple 式简约设计 · 桌面 / 移动端自适应**
 
-[![License: PolyForm Noncommercial 1.0.0](https://img.shields.io/badge/license-PolyForm--NC--1.0.0-blue)](LICENSE)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 [![Python](https://img.shields.io/badge/Python-3.14-3776AB?logo=python&logoColor=white)](backend/)
 [![React](https://img.shields.io/badge/React-18-61DAFB?logo=react&logoColor=white)](frontend/)
 [![MySQL](https://img.shields.io/badge/MySQL-8.4-4479A1?logo=mysql&logoColor=white)](docker-compose.yml)
@@ -181,10 +181,4 @@ frontend/src/
 
 ## 许可证
 
-本项目采用 [PolyForm Noncommercial License 1.0.0](LICENSE) 授权。
-
-- ✅ **允许**：个人学习、科研、测试、爱好项目，以及慈善组织 / 教育机构 / 政府机构等非营利使用——可自由使用、修改、分发
-- ❌ **禁止**：任何商业用途（包括公司内部经营性使用、商业部署、销售或捆绑收费）
-- 💼 **商业授权**：需要商业使用请通过 [Issues](../../issues) 联系作者洽谈
-
-> PolyForm Noncommercial 是专为软件设计的「仅非商业」许可证（Creative Commons 的 NC 系列官方不建议用于软件）。
+本项目基于 [MIT License](LICENSE) 开源授权，可自由用于个人及商业用途，修改与分发时请保留版权及许可声明。
