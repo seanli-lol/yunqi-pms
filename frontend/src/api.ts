@@ -13,6 +13,32 @@ export interface LoginUser {
   hotel_ids?: number[]
 }
 
+const API_BASE_KEY = 'pms_api_base'
+
+/** 后端基址：Web 构建默认空串（同源相对路径 /api）；Capacitor App 可由构建 env 或登录页覆写 */
+export function getApiBase(): string {
+  try {
+    const custom = localStorage.getItem(API_BASE_KEY)?.trim()
+    if (custom) return custom.replace(/\/+$/, '')
+  } catch { /* ignore */ }
+  const envBase = (import.meta.env.VITE_API_BASE as string | undefined)?.trim()
+  return envBase ? envBase.replace(/\/+$/, '') : ''
+}
+
+export function setApiBase(url: string) {
+  const clean = url.trim().replace(/\/+$/, '')
+  try {
+    if (clean) localStorage.setItem(API_BASE_KEY, clean)
+    else localStorage.removeItem(API_BASE_KEY)
+  } catch { /* ignore */ }
+}
+
+export function apiUrl(path: string): string {
+  if (/^https?:\/\//i.test(path)) return path
+  const base = getApiBase()
+  return base ? `${base}${path.startsWith('/') ? path : `/${path}`}` : path
+}
+
 let token: string | null = localStorage.getItem('pms_token')
 let refreshToken: string | null = localStorage.getItem('pms_refresh')
 // 访问令牌到期时间（毫秒时间戳）；0 表示未知（老会话），此时靠 401 兜底续期
@@ -90,7 +116,7 @@ async function refreshSession(): Promise<boolean> {
   if (refreshing) return refreshing
   refreshing = (async () => {
     try {
-      const res = await fetch('/api/auth/refresh', {
+      const res = await fetch(apiUrl('/api/auth/refresh'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ refresh_token: refreshToken }),
@@ -144,7 +170,7 @@ async function request<T = any>(method: string, path: string, body?: any, opts?:
         url += (path.includes('?') ? '&' : '?') + `hotel_id=${hotelResolver()}`
       }
     }
-    return fetch(url, { method, headers, body: payload })
+    return fetch(apiUrl(url), { method, headers, body: payload })
   }
 
   let res = await send()

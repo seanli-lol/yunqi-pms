@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useState } from 'react'
+import { syncNativeStatusBar } from './mobile/platform'
 
 /**
  * 深浅主题状态。
@@ -75,6 +76,11 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     mq.addEventListener?.('change', onChange)
     return () => mq.removeEventListener?.('change', onChange)
   }, [mode])
+
+  // 同步 Android 原生状态栏颜色与深浅图标
+  useEffect(() => {
+    syncNativeStatusBar(resolved)
+  }, [resolved])
 
   return <Ctx.Provider value={{ mode, resolved, setMode }}>{children}</Ctx.Provider>
 }

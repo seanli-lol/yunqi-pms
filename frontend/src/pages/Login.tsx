@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Monitor, Moon, Sun } from 'lucide-react'
-import { api } from '../api'
+import { api, getApiBase, setApiBase } from '../api'
 import { useAuth } from '../auth'
 import { CaptchaModal } from '../captcha'
+import { isNativeApp, useIsMobileApp } from '../mobile/platform'
 import { useTheme, type ThemeMode } from '../theme'
 import { useToast } from '../ui'
 
@@ -15,10 +16,14 @@ export default function Login() {
   const nav = useNavigate()
   const toast = useToast()
   const { login } = useAuth()
+  const isMobile = useIsMobileApp()
+  const native = isNativeApp()
   const [username, setUsername] = useState('zhouqi')
   const [password, setPassword] = useState('123456')
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
+  const [serverOpen, setServerOpen] = useState(false)
+  const [serverUrl, setServerUrl] = useState(() => getApiBase())
   // 滑块验证码：挂载时轻量探测是否开启；开启时点击「登录」弹出安全验证浮层，滑过自动完成登录
   const [captchaEnabled, setCaptchaEnabled] = useState(true)
   const [captchaOpen, setCaptchaOpen] = useState(false)
@@ -47,7 +52,7 @@ export default function Login() {
       // 账号密码直登：员工默认进主店，绑定多店的账号在顶栏切换（不再选店，无管理员入口）
       await login(username, password, captchaToken || null)
       toast('登录成功')
-      setTimeout(() => nav('/'), 400)
+      setTimeout(() => nav(isMobile ? '/rooms' : '/'), 400)
     } catch (e: any) {
       setErr(e.message ?? '登录失败')
       setBusy(false)
@@ -99,6 +104,41 @@ export default function Login() {
             {busy ? '登录中…' : '登录'}
           </button>
         </form>
+
+        {native && (
+          <div style={{ marginTop: 16, textAlign: 'left' }}>
+            <button
+              type="button"
+              className="link-btn"
+              style={{ fontSize: 12.5, color: 'var(--text-tertiary)' }}
+              onClick={() => setServerOpen(v => !v)}
+            >
+              {serverOpen ? '▾ 收起服务器地址' : `▸ 服务器地址${serverUrl ? `（${serverUrl}）` : ''}`}
+            </button>
+            {serverOpen && (
+              <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
+                <input
+                  className="input"
+                  style={{ height: 36, fontSize: 13 }}
+                  value={serverUrl}
+                  onChange={e => setServerUrl(e.target.value)}
+                  placeholder="https://your-pms-domain.example:8081"
+                />
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  onClick={() => {
+                    setApiBase(serverUrl)
+                    toast('服务器地址已保存')
+                    setServerOpen(false)
+                  }}
+                >
+                  保存
+                </button>
+              </div>
+            )}
+          </div>
+        )}
 
         {import.meta.env.VITE_DEMO_HINT !== 'off' && (
           <p className="hint" style={{ marginTop: 20, lineHeight: 1.6 }}>

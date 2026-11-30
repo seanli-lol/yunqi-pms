@@ -10,6 +10,8 @@ import Billing from './pages/Billing'
 import Guests from './pages/Guests'
 import Reports from './pages/Reports'
 import Settings from './pages/Settings'
+import MorePage from './mobile/MorePage'
+import { useIsMobileApp } from './mobile/platform'
 
 function RequireAuth({ children }: { children: React.ReactNode }) {
   const { user } = useAuth()
@@ -19,9 +21,11 @@ function RequireAuth({ children }: { children: React.ReactNode }) {
 
 export default function App() {
   const { user } = useAuth()
+  const isMobile = useIsMobileApp()
+  const homePath = isMobile ? '/rooms' : '/'
   return (
     <Routes>
-      <Route path="/login" element={user ? <Navigate to="/" replace /> : <Login />} />
+      <Route path="/login" element={user ? <Navigate to={homePath} replace /> : <Login />} />
       <Route element={<RequireAuth><AppShell /></RequireAuth>}>
         <Route path="/" element={<Dashboard />} />
         <Route path="/rooms" element={<Rooms />} />
@@ -31,8 +35,9 @@ export default function App() {
         <Route path="/guests" element={<Guests />} />
         <Route path="/reports" element={<Reports />} />
         <Route path="/settings" element={<Settings />} />
+        <Route path="/more" element={<MorePage />} />
       </Route>
-      <Route path="*" element={<Navigate to="/" replace />} />
+      <Route path="*" element={<Navigate to={homePath} replace />} />
     </Routes>
   )
 }

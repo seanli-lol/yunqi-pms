@@ -95,10 +95,15 @@ ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "123456")
 # 演示员工账号开关：DEMO_ACCOUNTS=off 时 seed 把非 admin 账号建成停用态（生产部署防旁路登录）
 DEMO_ACCOUNTS_ENABLED = os.environ.get("DEMO_ACCOUNTS", "on").lower() not in ("off", "0", "false", "no")
 
-# 前端开发地址（CORS）
+# 前端开发与 Capacitor 安卓/iOS WebView 地址（CORS）；可通过 CORS_ORIGINS 环境变量追加逗号分隔域名
+_EXTRA_ORIGINS = [x.strip() for x in os.environ.get("CORS_ORIGINS", "").split(",") if x.strip()]
 FRONTEND_ORIGINS = [
     "http://localhost:5173",
     "http://127.0.0.1:5173",
+    "https://localhost",
+    "http://localhost",
+    "capacitor://localhost",
+    *_EXTRA_ORIGINS,
 ]
 
 ROOM_STATUSES = ("vacant_clean", "vacant_dirty", "occupied", "maintenance")

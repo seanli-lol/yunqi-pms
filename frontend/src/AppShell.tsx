@@ -11,6 +11,8 @@ import { useAuth } from './auth'
 import { useTheme, type ThemeMode } from './theme'
 import OvertimeAlert from './OvertimeAlert'
 import OtaSyncListener from './OtaSyncListener'
+import MobileShell from './mobile/MobileShell'
+import { useIsMobileApp } from './mobile/platform'
 
 /** 导航项：desc 是 hover 提示（顶栏只有标题，说明不占版面） */
 type NavItem = {
@@ -165,6 +167,12 @@ function AccountSheet({ open, onClose, roleLine, hotelSwitch }: {
 }
 
 export default function AppShell() {
+  const isMobile = useIsMobileApp()
+  if (isMobile) return <MobileShell />
+  return <DesktopAppShell />
+}
+
+function DesktopAppShell() {
   const [accountOpen, setAccountOpen] = useState(false)
   const navRef = useRef<HTMLElement>(null)
   const loc = useLocation()

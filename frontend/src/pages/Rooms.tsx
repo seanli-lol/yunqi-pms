@@ -13,6 +13,8 @@ import {
 import { Badge, ConfirmDialog, Dialog, Drawer, Field, PageHead, Segmented, Spinner, useToast, RES_STATUS_BADGE } from '../ui'
 import { AddPaymentDialog, CheckInDialog, EditBookingDialog, ExtendDialog } from '../dialogs'
 import { GuestNameInput } from '../GuestNameInput'
+import MobileRooms from '../mobile/MobileRooms'
+import { useIsMobileApp } from '../mobile/platform'
 
 /** 真实住期晚数（按日期算）：board 的 nights 是「窗口内可见格数」，被窗口裁过，
     长条明细/提示要显示真实住期时不能用它 */
@@ -169,6 +171,12 @@ interface BookingLine {
 }
 
 export default function Rooms() {
+  const isMobile = useIsMobileApp()
+  if (isMobile) return <MobileRooms />
+  return <DesktopRooms />
+}
+
+function DesktopRooms() {
   const toast = useToast()
   const qc = useQueryClient()
   const calRef = useRef<HTMLDivElement>(null)

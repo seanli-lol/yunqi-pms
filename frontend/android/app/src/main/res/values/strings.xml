@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">云栖 PMS</string>
+    <string name="title_activity_main">云栖 PMS</string>
+    <string name="package_name">com.yunqi.pms</string>
+    <string name="custom_url_scheme">com.yunqi.pms</string>
+</resources>

@@ -52,3 +52,14 @@ extensions/
 docs/meituan-sync-design.md
 docs/ctrip-sync-design.md
 frontend/tsconfig.tsbuildinfo
+
+# Capacitor Android 构建产物与本地 SDK 路径（原生工程源码入库，构建缓存与同步产物不入库）
+frontend/android/.gradle/
+frontend/android/build/
+frontend/android/app/build/
+frontend/android/local.properties
+frontend/android/capacitor-cordova-android-plugins/
+frontend/android/app/src/main/assets/public/
+frontend/android/app/src/main/assets/capacitor.config.json
+frontend/android/app/src/main/assets/capacitor.plugins.json
+frontend/android/app/src/main/res/xml/config.xml
