@@ -53,8 +53,8 @@ class MockWebDAVState:
         self.files: dict[str, bytes] = {}
         self.deleted_paths: list[str] = []
         self.fail_put_once: bool = False
-        self.corrupt_head_size: bool = False
-        self.omit_head_length: bool = False
+        self.corrupt_propfind_size: bool = False
+        self.zero_head_length: bool = True  # 模拟坚果云 HEAD 固定返回 Content-Length: 0
 
     def norm(self, raw_path: str) -> str:
         unq = urllib.parse.unquote(urllib.parse.urlsplit(raw_path).path)
@@ -131,7 +131,8 @@ def _make_handler(state: MockWebDAVState):
                         if fpath.startswith(prefix) and "/" not in fpath[len(prefix) :]:
                             entries.append((fpath, False, len(blob)))
             else:
-                entries.append((target, False, len(state.files[target])))
+                size = len(state.files[target]) + (99 if state.corrupt_propfind_size else 0)
+                entries.append((target, False, size))
 
             blocks = []
             for href, col, size in entries:
@@ -208,10 +209,9 @@ def _make_handler(state: MockWebDAVState):
                 self.send_header("Content-Length", "0")
                 self.end_headers()
                 return
-            size = len(state.files[target]) + (99 if state.corrupt_head_size else 0)
+            size = 0 if state.zero_head_length else len(state.files[target])
             self.send_response(200)
-            if not state.omit_head_length:
-                self.send_header("Content-Length", str(size))
+            self.send_header("Content-Length", str(size))
             self.end_headers()
 
         def do_DELETE(self) -> None:
@@ -280,7 +280,7 @@ def test_nested_and_unicode_dir_creation_idempotent(mock_webdav):
     assert client.ensure_remote_dir() == "/云栖备份/mysql"
 
 
-def test_upload_retry_size_verification_and_head_fallback(mock_webdav, tmp_path: Path):
+def test_upload_retry_and_propfind_size_verification(mock_webdav, tmp_path: Path):
     state, base_url = mock_webdav
     client = _make_client(base_url)
     client.ensure_remote_dir()
@@ -289,23 +289,18 @@ def test_upload_retry_size_verification_and_head_fallback(mock_webdav, tmp_path:
     f1 = tmp_path / "pms-20261207-030001.sql.gz"
     f1.write_bytes(payload)
 
-    # 注入 1 次 503，自动重试后成功且字节一致
+    # 模拟坚果云 HEAD 返回 Content-Length: 0 + 注入 1 次 503，自动重试并通过 PROPFIND 核验体积
+    state.zero_head_length = True
     state.fail_put_once = True
     res = client.upload_file(f1)
     assert res.status == "uploaded"
     assert res.size == len(payload)
     assert state.files["/dav/yunqi-pms-backups/pms-20261207-030001.sql.gz"] == payload
 
-    # HEAD 缺失 Content-Length 时回退到 PROPFIND Depth: 0 仍能校验通过
-    state.omit_head_length = True
+    # 云端 PROPFIND 返回体积不符必须显式报错
     f2 = tmp_path / "pms-20261207-030002.sql.gz"
     f2.write_bytes(b"second-backup-payload")
-    res2 = client.upload_file(f2)
-    assert res2.size == 21
-    state.omit_head_length = False
-
-    # 云端体积不符必须显式报错
-    state.corrupt_head_size = True
+    state.corrupt_propfind_size = True
     with pytest.raises(webdav.WebDAVRequestError, match="体积校验失败"):
         client.upload_file(f2)
 

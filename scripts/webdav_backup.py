@@ -430,10 +430,8 @@ class WebDAVClient:
         return files
 
     def _remote_file_size(self, file_url_path: str) -> int | None:
-        status, headers, _ = self._request("HEAD", file_url_path)
-        if status == 200 and headers.get("content-length", "").isdigit():
-            return int(headers["content-length"])
-        # 部分 WebDAV 实现 HEAD 不返回 Content-Length，回退用 PROPFIND Depth: 0
+        # 优先使用标准 WebDAV PROPFIND Depth: 0 读取 <d:getcontentlength>：
+        # 坚果云等部分服务的 HEAD 响应固定返回 Content-Length: 0，不能作为文件体积依据。
         pf_status, _, pf_body = self._request(
             "PROPFIND",
             file_url_path,
@@ -442,8 +440,13 @@ class WebDAVClient:
         )
         if pf_status in (200, 207):
             items = self._parse_propfind(pf_body, file_url_path, include_self=True)
-            if items:
+            if items and items[0].size is not None:
                 return items[0].size
+        status, headers, _ = self._request("HEAD", file_url_path)
+        if status == 200 and headers.get("content-length", "").isdigit():
+            val = int(headers["content-length"])
+            if val > 0:
+                return val
         return None
 
     def upload_file(self, local_path: Path, remote_dir: str | None = None) -> UploadResult:

@@ -109,7 +109,7 @@ ssh -i ~/.ssh/pms_deploy -p 22 deploy@YOUR_SERVER_IP 'tail -30 /home/deploy/back
 cat "$HOME/backups"/pms-*.summary.txt | head -15
 ```
 
-`backup.sh` 会在生成后立即校验（`gzip -t` + 是否含 `CREATE TABLE` + 体积下限），空备份或截断文件会被判定为失败且不会上传到云端；`webdav_backup.py` 上传完成后会通过 `HEAD`（不支持时回退 `PROPFIND Depth: 0`）核对云端字节数与本地一致——**没验证过的备份等于没有备份**。
+`backup.sh` 会在生成后立即校验（`gzip -t` + 是否含 `CREATE TABLE` + 体积下限），空备份或截断文件会被判定为失败且不会上传到云端；`webdav_backup.py` 上传完成后会通过标准 `PROPFIND Depth: 0` 读取 `<d:getcontentlength>` 核对云端字节数与本地一致——**没验证过的备份等于没有备份**。
 
 ## 定时任务
 
