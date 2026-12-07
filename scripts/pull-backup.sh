@@ -81,7 +81,7 @@ while IFS= read -r -d '' f; do
     BAD=$((BAD + 1))
     continue
   fi
-  if ! gzip -dc "$f" 2>/dev/null | grep -q "CREATE TABLE"; then
+  if [ "$(gzip -dc "$f" 2>/dev/null | grep -c '^CREATE TABLE' || true)" -lt 1 ]; then
     log "WARN: $f 不含 CREATE TABLE（可能是空备份）"
     BAD=$((BAD + 1))
   fi

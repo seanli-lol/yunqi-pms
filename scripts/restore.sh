@@ -28,9 +28,8 @@ log() { printf '[%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*"; }
 
 # 先校验备份本身可用，别在停服之后才发现文件是坏的
 gzip -t "$DUMP_FILE" 2>/dev/null || { echo "备份文件 gzip 校验失败，放弃恢复"; exit 1; }
-gzip -dc "$DUMP_FILE" | grep -q "CREATE TABLE" || { echo "备份不含 CREATE TABLE，放弃恢复"; exit 1; }
-
-TABLES="$(gzip -dc "$DUMP_FILE" | grep -c '^CREATE TABLE')"
+TABLES="$(gzip -dc "$DUMP_FILE" | grep -c '^CREATE TABLE' || true)"
+[ "${TABLES:-0}" -ge 1 ] || { echo "备份不含 CREATE TABLE，放弃恢复"; exit 1; }
 SIZE="$(du -h "$DUMP_FILE" | cut -f1)"
 log "待恢复备份：$DUMP_FILE（$SIZE / $TABLES 张表）"
 

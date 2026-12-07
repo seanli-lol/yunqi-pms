@@ -71,7 +71,9 @@ if [ "$SIZE_BYTES" -lt 1024 ]; then
   die "备份文件仅 ${SIZE_BYTES} 字节，判定为空备份"
 fi
 
-if ! gzip -dc "$TMP" | grep -q "CREATE TABLE"; then
+# 用 grep -c 读完整个流而非 grep -q：set -o pipefail 下，解压超 64KB 时 grep -q 提前退出会触发 gzip SIGPIPE(141) 误判
+TABLE_COUNT="$(gzip -dc "$TMP" | grep -c '^CREATE TABLE' || true)"
+if [ "${TABLE_COUNT:-0}" -lt 1 ]; then
   rm -f "$TMP"
   die "备份内容不含 CREATE TABLE，判定无效"
 fi
