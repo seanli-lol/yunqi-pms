@@ -8,10 +8,15 @@
 #   定时（cron） 0 3 * * * /path/to/repo/scripts/backup.sh >> "$HOME/backups/backup.log" 2>&1
 #
 # 可调环境变量（都有默认值）：
-#   BACKUP_DIR     备份目录（默认 $HOME/backups）
-#   KEEP_DAYS      保留天数（默认 14 天；每天一份，够回滚两周）
-#   BACKUP_PREFIX  文件名前缀（默认 pms）
-#   COMPOSE_FILE   compose 文件路径（默认仓库根的 docker-compose.yml）
+#   BACKUP_DIR            备份目录（默认 $HOME/backups）
+#   KEEP_DAYS             本地保留天数（默认 14 天；每天一份，够回滚两周）
+#   BACKUP_PREFIX         文件名前缀（默认 pms）
+#   COMPOSE_FILE          compose 文件路径（默认仓库根的 docker-compose.yml）
+#   WEBDAV_BACKUP_ENABLED 坚果云 WebDAV 上传开关：auto（默认，存在 .webdav-backup.env 或
+#                         WEBDAV_USERNAME 时启用）| on | off
+#   WEBDAV_ENV_FILE       WebDAV 配置文件（默认 scripts/.webdav-backup.env）
+#   WEBDAV_STRICT         云端上传失败是否返回非 0：on（默认）| off（仅打告警）
+#   PYTHON_BIN            Python 解释器（默认 python3）
 #
 # 设计取舍：
 #   - 走 `docker compose exec` 而不是宿主机 mysql 客户端：宿主机不必装客户端，
@@ -99,4 +104,39 @@ done < <(find "$BACKUP_DIR" -maxdepth 1 -type f -name "${BACKUP_PREFIX}-*.sql.gz
 
 [ "$DELETED" -gt 0 ] && log "清理过期备份 ${DELETED} 份（保留 ${KEEP_DAYS} 天）"
 
-log "完成。当前保留 $(find "$BACKUP_DIR" -maxdepth 1 -type f -name "${BACKUP_PREFIX}-*.sql.gz" | wc -l | tr -d ' ') 份"
+log "本地备份完成。当前本地保留 $(find "$BACKUP_DIR" -maxdepth 1 -type f -name "${BACKUP_PREFIX}-*.sql.gz" | wc -l | tr -d ' ') 份"
+
+# 5) 坚果云 WebDAV 异地备份：检测到配置即自动同步缺失文件并清理云端超期备份
+WEBDAV_BACKUP_ENABLED="${WEBDAV_BACKUP_ENABLED:-auto}"
+WEBDAV_ENV_FILE="${WEBDAV_ENV_FILE:-$SCRIPT_DIR/.webdav-backup.env}"
+WEBDAV_STRICT="${WEBDAV_STRICT:-on}"
+PYTHON_BIN="${PYTHON_BIN:-python3}"
+
+SHOULD_UPLOAD=0
+case "$WEBDAV_BACKUP_ENABLED" in
+  off|0|false|no|OFF|FALSE|NO)
+    SHOULD_UPLOAD=0
+    ;;
+  on|1|true|yes|ON|TRUE|YES)
+    SHOULD_UPLOAD=1
+    ;;
+  *)
+    if [ -f "$WEBDAV_ENV_FILE" ] || [ -n "${WEBDAV_USERNAME:-}" ]; then
+      SHOULD_UPLOAD=1
+    fi
+    ;;
+esac
+
+if [ "$SHOULD_UPLOAD" -eq 1 ]; then
+  log "开始同步备份到坚果云 WebDAV…"
+  if ! WEBDAV_ENV_FILE="$WEBDAV_ENV_FILE" "$PYTHON_BIN" "$SCRIPT_DIR/webdav_backup.py" \
+        sync-dir "$BACKUP_DIR" --prefix "$BACKUP_PREFIX"; then
+    if [ "$WEBDAV_STRICT" = "off" ] || [ "$WEBDAV_STRICT" = "0" ] || [ "$WEBDAV_STRICT" = "false" ]; then
+      log "WARN: 坚果云 WebDAV 异地备份失败（已保留本地校验通过的备份，WEBDAV_STRICT=off 忽略非 0 返回）"
+    else
+      die "坚果云 WebDAV 异地备份失败（本地备份 $OUT 已完整保留，请检查日志与配置）"
+    fi
+  fi
+else
+  log "跳过坚果云 WebDAV 上传（未发现 $WEBDAV_ENV_FILE 且未配置 WEBDAV_USERNAME，或 WEBDAV_BACKUP_ENABLED=off）"
+fi

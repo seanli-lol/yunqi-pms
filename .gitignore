@@ -27,6 +27,7 @@ npm-debug.log*
 .env
 backend/.env
 scripts/.pull-backup.env
+scripts/.webdav-backup.env
 
 # ZCode 本地配置与会话计划（本地产物，不入库）
 .zcode/
