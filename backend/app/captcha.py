@@ -13,6 +13,7 @@ import math
 import random
 import secrets
 import statistics
+import threading
 import time
 from collections import defaultdict, deque
 
@@ -46,6 +47,9 @@ _PALETTES = [
 ]
 
 _enabled = CAPTCHA_ENABLED
+_lock = threading.Lock()
+_MAX_STORE_ITEMS = 5000
+_MAX_FAIL_IPS = 10000
 _challenges: dict[str, dict] = {}
 _tickets: dict[str, dict] = {}
 _fail_hits: dict[str, deque] = defaultdict(deque)
@@ -63,14 +67,20 @@ def set_enabled(value: bool) -> None:
 
 def reset_state() -> None:
     """测试辅助：清空内存中的挑战、票据与失败升阶计数"""
-    _challenges.clear()
-    _tickets.clear()
-    _fail_hits.clear()
+    with _lock:
+        _challenges.clear()
+        _tickets.clear()
+        _fail_hits.clear()
 
 
 def _purge(store: dict, now: float) -> None:
-    for key in [k for k, v in store.items() if now - v["created"] > TTL]:
+    for key in [k for k, v in list(store.items()) if now - v["created"] > TTL]:
         store.pop(key, None)
+    # 容量保护：防止高并发刷题/刷票据耗尽内存
+    overflow = len(store) - _MAX_STORE_ITEMS
+    if overflow > 0:
+        for key in list(store.keys())[:overflow]:
+            store.pop(key, None)
 
 
 def _recent_fails(ip: str, now: float) -> int:
@@ -88,6 +98,9 @@ def _recent_fails(ip: str, now: float) -> int:
 def _record_fail(ip: str, now: float) -> None:
     if not ip:
         return
+    if len(_fail_hits) > _MAX_FAIL_IPS:
+        for k in [k for k, v in list(_fail_hits.items()) if not v or now - v[-1] > FAIL_WINDOW]:
+            _fail_hits.pop(k, None)
     q = _fail_hits[ip]
     while q and now - q[0] > FAIL_WINDOW:
         q.popleft()
@@ -385,10 +398,10 @@ def _jpeg_data_uri(img: Image.Image) -> str:
 def new_challenge(client_ip: str = "", fingerprint: str = "") -> dict:
     """生成一道新题（PNG 位图）；x 仅存服务端内存，不出现在返回值中"""
     now = time.time()
-    _purge(_challenges, now)
-    _purge(_tickets, now)
-
-    escalated = _recent_fails(client_ip, now) >= ESCALATE_FAILS
+    with _lock:
+        _purge(_challenges, now)
+        _purge(_tickets, now)
+        escalated = _recent_fails(client_ip, now) >= ESCALATE_FAILS
     rng = random.Random(secrets.randbits(64))
 
     body = rng.randint(33, 36)
@@ -420,13 +433,14 @@ def new_challenge(client_ip: str = "", fingerprint: str = "") -> dict:
     _draw_recessed_hole(bg_img, tx, ty, real_mask)
 
     cid = secrets.token_urlsafe(12)
-    _challenges[cid] = {
-        "x": tx,
-        "y": ty,
-        "created": now,
-        "fp": fingerprint,
-        "tol": ESCALATED_TOLERANCE if escalated else TOLERANCE,
-    }
+    with _lock:
+        _challenges[cid] = {
+            "x": tx,
+            "y": ty,
+            "created": now,
+            "fp": fingerprint,
+            "tol": ESCALATED_TOLERANCE if escalated else TOLERANCE,
+        }
     return {
         "id": cid,
         "bg": _jpeg_data_uri(bg_img),
@@ -508,33 +522,36 @@ def verify(
 ) -> str | None:
     """四维联合校验：成功返回一次性 ticket 并重置失败计数，失败返回 None（无论成败题目作废）"""
     now = time.time()
-    item = _challenges.pop(cid or "", None)
-    if not item or now - item["created"] > TTL:
-        _record_fail(client_ip, now)
-        return None
-    if item["fp"] and fingerprint and item["fp"] != fingerprint:
-        _record_fail(client_ip, now)
-        return None
+    with _lock:
+        _purge(_challenges, now)
+        _purge(_tickets, now)
+        item = _challenges.pop(cid or "", None)
+        if not item or now - item["created"] > TTL:
+            _record_fail(client_ip, now)
+            return None
+        if item["fp"] and item["fp"] != fingerprint:
+            _record_fail(client_ip, now)
+            return None
 
-    elapsed = now - item["created"]
-    if elapsed < MIN_SERVER_ELAPSED:
-        _record_fail(client_ip, now)
-        return None
-    if duration_ms > elapsed * 1000 + 600:
-        _record_fail(client_ip, now)
-        return None
-    if abs(x - item["x"]) > item["tol"]:
-        _record_fail(client_ip, now)
-        return None
-    if not _is_human_trail(trail or [], x, duration_ms):
-        _record_fail(client_ip, now)
-        return None
+        elapsed = now - item["created"]
+        if elapsed < MIN_SERVER_ELAPSED:
+            _record_fail(client_ip, now)
+            return None
+        if duration_ms > elapsed * 1000 + 600:
+            _record_fail(client_ip, now)
+            return None
+        if abs(x - item["x"]) > item["tol"]:
+            _record_fail(client_ip, now)
+            return None
+        if not _is_human_trail(trail or [], x, duration_ms):
+            _record_fail(client_ip, now)
+            return None
 
-    if client_ip:
-        _fail_hits.pop(client_ip, None)
-    ticket = secrets.token_urlsafe(18)
-    _tickets[ticket] = {"created": now, "fp": fingerprint}
-    return ticket
+        if client_ip:
+            _fail_hits.pop(client_ip, None)
+        ticket = secrets.token_urlsafe(18)
+        _tickets[ticket] = {"created": now, "fp": fingerprint}
+        return ticket
 
 
 def consume(ticket: str | None, fingerprint: str = "") -> bool:
@@ -543,9 +560,11 @@ def consume(ticket: str | None, fingerprint: str = "") -> bool:
         return True
     if not ticket:
         return False
-    rec = _tickets.pop(ticket, None)
-    if not rec or time.time() - rec["created"] > TTL:
-        return False
-    if rec["fp"] and fingerprint and rec["fp"] != fingerprint:
-        return False
-    return True
+    now = time.time()
+    with _lock:
+        rec = _tickets.pop(ticket, None)
+        if not rec or now - rec["created"] > TTL:
+            return False
+        if rec["fp"] and rec["fp"] != fingerprint:
+            return False
+        return True

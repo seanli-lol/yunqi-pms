@@ -150,20 +150,21 @@ export default function FrontDesk() {
       {/* 延住弹窗（在住列表） */}
       {extendRes && (
         <ExtendDialog
-          res={extendRes} busy={false}
+          res={extendRes} busy={mut.isPending}
           onClose={() => setExtendRes(null)}
           onConfirm={(body, label) => mut.mutate({ path: `/api/reservations/${extendRes.id}/extend`, body, label })}
         />
       )}
 
       {/* 退房结算 */}
-      {checkoutRes && <CheckOutDialog res={checkoutRes} onClose={() => setCheckoutRes(null)} onConfirm={(body, label) => mut.mutate({ path: `/api/reservations/${checkoutRes.id}/check-out`, body, label })} />}
+      {checkoutRes && <CheckOutDialog res={checkoutRes} busy={mut.isPending} onClose={() => setCheckoutRes(null)} onConfirm={(body, label) => mut.mutate({ path: `/api/reservations/${checkoutRes.id}/check-out`, body, label })} />}
     </>
   )
 }
 
-function CheckOutDialog({ res, onClose, onConfirm }: {
+function CheckOutDialog({ res, busy, onClose, onConfirm }: {
   res: Reservation
+  busy: boolean
   onClose: () => void
   onConfirm: (body: any, label: string) => void
 }) {
@@ -192,6 +193,7 @@ function CheckOutDialog({ res, onClose, onConfirm }: {
           <button className="btn btn-ghost" onClick={onClose}>暂不结算</button>
           <button
             className="btn btn-primary"
+            disabled={!data || busy || (due > 0 && !method)}
             onClick={() => {
               const pays = due > 0 ? [{ method, amount: due }] : []
               onConfirm({ force: false, payments: pays }, due > 0 ? `已收款 ${fmtMoney(due)}，退房完成` : '退房完成，房态转空脏')

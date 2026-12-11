@@ -25,9 +25,19 @@ npm-debug.log*
 
 # 本地环境配置（模板 .env.example 入库，实际值不入库）
 .env
+.env.*
+!.env.example
+!**/*.env.example
 backend/.env
 scripts/.pull-backup.env
 scripts/.webdav-backup.env
+
+# 私钥、证书与 Android 签名密钥（绝不入库）
+*.pem
+*.key
+*.p12
+*.keystore
+*.jks
 
 # ZCode 本地配置与会话计划（本地产物，不入库）
 .zcode/
@@ -45,6 +55,7 @@ gui-test-screenshots/
 
 # 数据库备份产物（scripts/backup.sh 生成，只在服务器留存，绝不入库）
 backups/
+*.sql
 *.sql.gz
 *.summary.txt
 

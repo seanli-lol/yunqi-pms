@@ -23,8 +23,9 @@ export default function OvertimeAlert() {
   const { activeHotelId } = useAuth()
   const nav = useNavigate()
   const [dismissed, setDismissed] = useState<Set<number>>(new Set())
+  useEffect(() => { setDismissed(new Set()) }, [activeHotelId])
   const q = useQuery({
-    queryKey: ['hourly-overtime'],
+    queryKey: ['hourly-overtime', activeHotelId],
     queryFn: () => api.get<HourlyOvertimeItem[]>('/api/reservations/overtime'),
     refetchInterval: 30_000,
     staleTime: 0,

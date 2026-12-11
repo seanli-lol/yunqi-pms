@@ -79,8 +79,21 @@ def _database_url() -> str:
 
 DATABASE_URL = _database_url()
 
-# 开发用密钥；生产环境请通过环境变量覆盖
-JWT_SECRET = os.environ.get("JWT_SECRET", "pms-dev-secret-2026")
+# 运行环境：development（默认）| production（生产模式开启严格密钥校验、关闭 OpenAPI 文档）
+APP_ENV = os.environ.get("APP_ENV", "development").lower()
+STRICT_SECRETS = (
+    os.environ.get("STRICT_SECRETS", "on" if APP_ENV == "production" else "off").lower()
+    not in ("off", "0", "false", "no")
+)
+DOCS_ENABLED = (
+    os.environ.get("DOCS_ENABLED", "off" if APP_ENV == "production" else "on").lower()
+    not in ("off", "0", "false", "no")
+)
+
+# 开发用密钥（≥32 字节满足 HS256 规范）；生产环境必须通过环境变量覆盖
+_DEFAULT_JWT_SECRETS = {"pms-dev-secret-2026", "pms-dev-secret-2026-do-not-use-in-prod"}
+_DEFAULT_DATA_KEYS = {"pms-dev-data-key-2026"}
+JWT_SECRET = os.environ.get("JWT_SECRET", "pms-dev-secret-2026-do-not-use-in-prod")
 # PII 字段静态加密密钥（客人证件号 AES-256-GCM 落库加密）。生产必须覆盖；一旦启用不可更换
 # ——换钥后存量密文全部无法解密（decrypt_field 显式抛错）。
 DATA_SECRET_KEY = os.environ.get("DATA_SECRET_KEY", "pms-dev-data-key-2026")
@@ -95,11 +108,25 @@ ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "123456")
 # 演示员工账号开关：DEMO_ACCOUNTS=off 时 seed 把非 admin 账号建成停用态（生产部署防旁路登录）
 DEMO_ACCOUNTS_ENABLED = os.environ.get("DEMO_ACCOUNTS", "on").lower() not in ("off", "0", "false", "no")
 
+if STRICT_SECRETS:
+    _bad = []
+    if JWT_SECRET in _DEFAULT_JWT_SECRETS or len(JWT_SECRET) < 32:
+        _bad.append("JWT_SECRET（需非默认值且至少 32 字符）")
+    if DATA_SECRET_KEY in _DEFAULT_DATA_KEYS or len(DATA_SECRET_KEY) < 16:
+        _bad.append("DATA_SECRET_KEY（需非默认值且至少 16 字符）")
+    if ADMIN_PASSWORD == "123456" or len(ADMIN_PASSWORD) < 8:
+        _bad.append("ADMIN_PASSWORD（需非默认弱口令且至少 8 位）")
+    if _bad:
+        raise RuntimeError("严格安全模式已开启，以下配置不满足要求：" + "、".join(_bad))
+
 # 前端开发与 Capacitor 安卓/iOS WebView 地址（CORS）；可通过 CORS_ORIGINS 环境变量追加逗号分隔域名
 _EXTRA_ORIGINS = [x.strip() for x in os.environ.get("CORS_ORIGINS", "").split(",") if x.strip()]
-FRONTEND_ORIGINS = [
+_DEV_ORIGINS = [
     "http://localhost:5173",
     "http://127.0.0.1:5173",
+] if APP_ENV != "production" else []
+FRONTEND_ORIGINS = [
+    *_DEV_ORIGINS,
     "https://localhost",
     "http://localhost",
     "capacitor://localhost",

@@ -41,6 +41,7 @@ class User(Base):
     name: Mapped[str] = mapped_column(String(40))
     role: Mapped[str] = mapped_column(String(20))  # platform_admin / admin / receptionist / housekeeper
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    token_version: Mapped[int] = mapped_column(Integer, default=0)  # 登出/停用/改角色递增，使旧 JWT 立刻作废
     last_login_at: Mapped[datetime | None] = mapped_column(DateTimeMS, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTimeMS, default=datetime.now)
 

@@ -998,10 +998,10 @@ function AddStaffDialog({ open, onClose, hotels, canPickHotel, defaultHotelId, o
   const [username, setUsername] = useState('')
   const [hotelIds, setHotelIds] = useState<number[]>([])
   const [role, setRole] = useState('receptionist')
-  const [pwd, setPwd] = useState('yunqi123')
+  const [pwd, setPwd] = useState('')
   useEffect(() => {
     if (open) {
-      setName(''); setUsername(''); setRole('receptionist'); setPwd('yunqi123')
+      setName(''); setUsername(''); setRole('receptionist'); setPwd('')
       setHotelIds(defaultHotelId ? [defaultHotelId] : [])
     }
   }, [open, defaultHotelId])
@@ -1016,6 +1016,7 @@ function AddStaffDialog({ open, onClose, hotels, canPickHotel, defaultHotelId, o
             className="btn btn-primary"
             onClick={() => {
               if (!name.trim() || !username.trim()) { toast('请填写姓名与账号'); return }
+              if (pwd.trim().length < 6) { toast('初始密码至少 6 位'); return }
               if (canPickHotel && !hotelIds.length) { toast('请选择所属酒店'); return }
               onSubmit({ name, username, password: pwd, role, hotel_ids: hotelIds })
             }}
@@ -1038,7 +1039,7 @@ function AddStaffDialog({ open, onClose, hotels, canPickHotel, defaultHotelId, o
             <option value="receptionist">前台</option><option value="admin">管理员</option>
           </select>
         </Field>
-        <Field label="初始密码"><input className="input" value={pwd} onChange={e => setPwd(e.target.value)} /></Field>
+        <Field label="初始密码" required><input className="input" type="password" autoComplete="new-password" placeholder="至少 6 位" value={pwd} onChange={e => setPwd(e.target.value)} /></Field>
       </div>
       <p className="hint">密码至少 6 位。</p>
     </Dialog>

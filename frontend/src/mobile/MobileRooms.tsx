@@ -493,7 +493,7 @@ export default function MobileRooms() {
     if (filterStatus === 'dirty') return r.status === 'vacant_dirty'
     if (filterStatus === 'free') {
       const busy = r.blocks.some(b =>
-        (b.status === 'confirmed' || b.status === 'checked_in') && b.check_in <= today && today < b.check_out,
+        (b.status === 'pending' || b.status === 'confirmed' || b.status === 'checked_in') && b.check_in <= today && today < b.check_out,
       )
       return r.status !== 'maintenance' && !busy
     }
@@ -506,7 +506,7 @@ export default function MobileRooms() {
   const activeFilterCount = (density === 7 ? 1 : 0) + (filterStatus !== 'all' ? 1 : 0) + (filterType !== 0 ? 1 : 0)
   const overtimeItems = (overtimeQuery.data ?? []).filter(x => !dismissedOvertime.has(x.reservation_id))
   const shortHotelName = (activeHotelName ?? '云栖酒店').replace(/^云栖酒店\s*·\s*/, '')
-  const channelList = channels.data ?? []
+  const channelList = useMemo(() => channels.data ?? [], [channels.data])
 
   // 选中条汇总
   const dockSummary = useMemo(() => {
@@ -732,6 +732,7 @@ export default function MobileRooms() {
                                 })
                               }, 380)
                             }}
+                            onPointerMove={() => window.clearTimeout(longPressTimerRef.current)}
                             onPointerUp={() => window.clearTimeout(longPressTimerRef.current)}
                             onPointerLeave={() => window.clearTimeout(longPressTimerRef.current)}
                             onPointerCancel={() => window.clearTimeout(longPressTimerRef.current)}
@@ -805,9 +806,10 @@ export default function MobileRooms() {
                                     : `calc(${span} * var(--m-cell-w) - 4px)`
 
                                   const chShort = (b.channel_name || '直客').slice(0, 2)
+                                  const totalChainNights = chained ? b.chain!.reduce((s, p) => s + stayNights(p), 0) : stayNights(b)
                                   const sub = hourlyLive
                                     ? (span >= 2 ? `${chShort}·${b.hours ?? 0}h` : `${b.hours ?? 0}h`)
-                                    : (span >= 2 ? `${chShort} · ${chained ? b.chain!.length : stayNights(b)}晚` : chShort)
+                                    : (span >= 2 ? `${chShort} · ${totalChainNights}晚` : chShort)
 
                                   return (
                                     <div
@@ -1280,6 +1282,23 @@ export default function MobileRooms() {
               </div>
             </div>
 
+            {detailFolio.items.some(x => x.category !== 'room_charge') && (
+              <div className="m-od-fold">
+                <div className="m-od-fold-hd">
+                  <span>其他消费 · {fmtMoney(detailFolio.items.filter(x => x.category !== 'room_charge').reduce((s, x) => s + x.amount, 0))}</span>
+                </div>
+                {detailFolio.items.filter(x => x.category !== 'room_charge').map(item => (
+                  <div key={item.id} className="m-od-pay-row">
+                    <div className="m">
+                      <b>{item.description}</b>
+                      <small>{mdt(item.created_at)}</small>
+                    </div>
+                    <span className="amt">{fmtMoney(item.amount)}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+
             <div className="m-od-fold">
               <div className="m-od-fold-hd" onClick={() => setPayFoldOpen(v => !v)}>
                 <span>{payFoldOpen ? '▾' : '▸'} 收款记录 · {fmtMoney(detailFolio.total_paid)}</span>
@@ -1558,10 +1577,10 @@ export default function MobileRooms() {
       {/* ==================== 跳转日期 / 门店切换 / 图例 BottomSheets ==================== */}
       <BottomSheet open={dateSheet} onClose={() => setDateSheet(false)} title="快速跳转日期">
         <div className="m-rq-grid">
-          <button type="button" className="m-rq-btn" onClick={() => { setStart(addDaysIso(start, -7)); setDateSheet(false) }}>‹ 上周</button>
-          <button type="button" className="m-rq-btn primary" onClick={() => { setDateSheet(false); scrollToToday(true) }}>回到今天</button>
-          <button type="button" className="m-rq-btn" onClick={() => { setStart(addDaysIso(start, 3)); setDateSheet(false) }}>3 天后</button>
-          <button type="button" className="m-rq-btn" onClick={() => { setStart(addDaysIso(start, 7)); setDateSheet(false) }}>下周 ›</button>
+          <button type="button" className="m-rq-btn" onClick={() => { setSelections([]); setMoveMode(null); setStart(addDaysIso(start, -7)); setDateSheet(false) }}>‹ 上周</button>
+          <button type="button" className="m-rq-btn primary" onClick={() => { setSelections([]); setMoveMode(null); setDateSheet(false); scrollToToday(true) }}>回到今天</button>
+          <button type="button" className="m-rq-btn" onClick={() => { setSelections([]); setMoveMode(null); setStart(addDaysIso(start, 3)); setDateSheet(false) }}>3 天后</button>
+          <button type="button" className="m-rq-btn" onClick={() => { setSelections([]); setMoveMode(null); setStart(addDaysIso(start, 7)); setDateSheet(false) }}>下周 ›</button>
         </div>
         <div className="m-f-group" style={{ marginTop: 14 }}>
           <label className="m-f-label">或指定起始日期</label>
@@ -1571,6 +1590,8 @@ export default function MobileRooms() {
             value={start}
             onChange={(e) => {
               if (!e.target.value) return
+              setSelections([])
+              setMoveMode(null)
               setStart(e.target.value)
               setDateSheet(false)
               requestAnimationFrame(() => gridWrapRef.current?.scrollTo({ left: 0, behavior: 'smooth' }))
@@ -1740,6 +1761,13 @@ function MobileBookSheet({ open, lines, channels, busy, onClose, onChangeLines, 
       setDepositText('')
       setDepositRemark('代收押金')
     }
+    // 仅在打开抽屉时重置表单，避免 channels 异步加载或后台刷新清空用户已填写内容
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open])
+
+  useEffect(() => {
+    if (!open || !channels.length) return
+    setChannelId(prev => (prev !== null && channels.some(c => c.id === prev) ? prev : channels[0].id))
   }, [open, channels])
 
   useEffect(() => {

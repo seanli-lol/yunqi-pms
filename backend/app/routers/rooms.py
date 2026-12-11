@@ -2,15 +2,39 @@
 from datetime import date, datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy import func as sa_func
 from sqlalchemy.orm import Session
 
 from app.db import get_db
 from app.deps import (can_access_hotel, dates_overlap, fmt_money, free_rooms, get_current_user,
-                      log_op, money, resolve_hotel_id)
-from app.models import Channel, Guest, HourlyRate, Hotel, Reservation, Room, RoomType
+                      log_op, money, require_roles, resolve_hotel_id)
+from app.models import Channel, FolioItem, Guest, HourlyRate, Hotel, Payment, Reservation, Room, RoomType, User
 from app.schemas import HourlyRateOut, RoomBody, RoomOut, RoomPatch, RoomTypeBody, RoomTypeOut
 
 router = APIRouter(prefix="/api", tags=["rooms"])
+_ADMIN_ROLES = ("platform_admin", "admin")
+
+
+def _parse_iso_date(raw: str, label: str = "日期") -> date:
+    try:
+        return date.fromisoformat(raw)
+    except ValueError:
+        raise HTTPException(400, f"{label}格式应为 YYYY-MM-DD")
+
+
+def _validate_room_type(body: RoomTypeBody) -> str:
+    name = (body.name or "").strip()
+    if not name or len(name) > 40:
+        raise HTTPException(400, "房型名称需为 1–40 个字符")
+    if body.base_price < 0:
+        raise HTTPException(400, "基础房价不能为负数")
+    if body.hourly_price < 0:
+        raise HTTPException(400, "钟点价不能为负数")
+    if not (1 <= body.capacity <= 20):
+        raise HTTPException(400, "可住人数需在 1–20 之间")
+    if len(body.description or "") > 120:
+        raise HTTPException(400, "房型描述最多 120 字")
+    return name
 
 
 def _type_tiers(db: Session, t: RoomType) -> list[HourlyRate]:
@@ -64,9 +88,11 @@ def list_room_types(hotel_id: int | None = None, user: User = Depends(get_curren
 @router.post("/room-types", response_model=RoomTypeOut)
 def create_room_type(body: RoomTypeBody, hotel_id: int | None = None,
                      user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    require_roles(user, _ADMIN_ROLES, "仅管理员可管理房型")
     hid = resolve_hotel_id(db, user, hotel_id)
-    t = RoomType(hotel_id=hid, name=body.name.strip(), base_price=body.base_price,
-                 hourly_price=body.hourly_price, capacity=body.capacity, description=body.description)
+    name = _validate_room_type(body)
+    t = RoomType(hotel_id=hid, name=name, base_price=body.base_price,
+                 hourly_price=body.hourly_price, capacity=body.capacity, description=(body.description or "").strip())
     db.add(t)
     db.flush()
     tiers = _replace_tiers(db, t, body.hourly_rates)
@@ -84,11 +110,13 @@ def create_room_type(body: RoomTypeBody, hotel_id: int | None = None,
 @router.patch("/room-types/{type_id}", response_model=RoomTypeOut)
 def patch_room_type(type_id: int, body: RoomTypeBody,
                     user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    require_roles(user, _ADMIN_ROLES, "仅管理员可管理房型")
     t = db.get(RoomType, type_id)
     if not t or (not can_access_hotel(db, user, t.hotel_id)):
         raise HTTPException(404, "房型不存在")
+    name = _validate_room_type(body)
     t.name, t.base_price, t.hourly_price, t.capacity, t.description = (
-        body.name.strip(), body.base_price, body.hourly_price, body.capacity, body.description)
+        name, body.base_price, body.hourly_price, body.capacity, (body.description or "").strip())
     tiers = _replace_tiers(db, t, body.hourly_rates)
     tag = f" · 钟点 {_tiers_tag(tiers)}" if tiers else " · 钟点不支持"
     log_op(db, t.hotel_id, user, "room_type_update", "room_type", t.id,
@@ -103,13 +131,17 @@ def patch_room_type(type_id: int, body: RoomTypeBody,
 
 @router.delete("/room-types/{type_id}")
 def delete_room_type(type_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    require_roles(user, _ADMIN_ROLES, "仅管理员可删除房型")
     t = db.get(RoomType, type_id)
     if not t or (not can_access_hotel(db, user, t.hotel_id)):
         raise HTTPException(404, "房型不存在")
     if db.query(Room).filter(Room.room_type_id == type_id).count():
         raise HTTPException(400, "该房型下仍有客房，不可删除")
-    for old in db.query(HourlyRate).filter(HourlyRate.room_type_id == type_id).all():
-        db.delete(old)  # 档位随房型级联删除（无 ORM cascade，手工清）
+    if db.query(Reservation).filter(Reservation.room_type_id == type_id).count():
+        raise HTTPException(400, "该房型有历史预订记录，不可删除")
+    # 必须先删除子表 HourlyRate 并 flush，否则外键约束（MySQL / SQLite FK=ON）会阻止删除父表 RoomType
+    db.query(HourlyRate).filter(HourlyRate.room_type_id == type_id).delete(synchronize_session=False)
+    db.flush()
     db.delete(t)
     db.commit()
     return {"ok": True}
@@ -132,14 +164,18 @@ def list_rooms(hotel_id: int | None = None, user: User = Depends(get_current_use
 @router.post("/rooms", response_model=RoomOut)
 def create_room(body: RoomBody, hotel_id: int | None = None,
                 user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    require_roles(user, _ADMIN_ROLES, "仅管理员可新增客房")
     hid = resolve_hotel_id(db, user, hotel_id)
+    room_no = (body.room_number or "").strip()
+    if not room_no or len(room_no) > 10:
+        raise HTTPException(400, "房号需为 1–10 个字符")
     t = db.get(RoomType, body.room_type_id)
     if not t or t.hotel_id != hid:
         raise HTTPException(400, "房型不存在")
-    if db.query(Room).filter(Room.hotel_id == hid, Room.room_number == body.room_number.strip()).first():
+    if db.query(Room).filter(Room.hotel_id == hid, Room.room_number == room_no).first():
         raise HTTPException(400, "房号已存在")
-    r = Room(hotel_id=hid, room_type_id=t.id, room_number=body.room_number.strip(),
-             floor=body.floor, notes=body.notes, status="vacant_clean")
+    r = Room(hotel_id=hid, room_type_id=t.id, room_number=room_no,
+             floor=body.floor, notes=(body.notes or "").strip()[:120], status="vacant_clean")
     db.add(r)
     db.flush()
     log_op(db, hid, user, "room_create", "room", r.id, f"新增客房 {r.room_number}（{t.name}）")
@@ -153,6 +189,10 @@ def patch_room(room_id: int, body: RoomPatch, user: User = Depends(get_current_u
     r = db.get(Room, room_id)
     if not r or (not can_access_hotel(db, user, r.hotel_id)):
         raise HTTPException(404, "客房不存在")
+    # 权限分层：客房基础信息编辑与设维修限管理员；纯净/脏房态切换允许前台与客房部操作
+    editing_info = any(x is not None for x in (body.room_number, body.floor, body.room_type_id, body.notes))
+    if editing_info or body.status == "maintenance":
+        require_roles(user, _ADMIN_ROLES, "仅管理员可编辑客房信息或设为维修")
     # 局部更新口径：null = 不改；纯房态切换沿用 room_status 日志（操作列下拉），客房信息编辑记 room_update
     changed = []
     info_changed = False
@@ -166,8 +206,8 @@ def patch_room(room_id: int, body: RoomPatch, user: User = Depends(get_current_u
         changed.append(f"房态→{status_labels.get(body.status, body.status)}")
     if body.room_number is not None:
         new_no = body.room_number.strip()
-        if not new_no:
-            raise HTTPException(400, "房号不能为空")
+        if not new_no or len(new_no) > 10:
+            raise HTTPException(400, "房号不能为空且最多 10 个字符")
         if new_no != r.room_number:
             if db.query(Room).filter(Room.hotel_id == r.hotel_id, Room.room_number == new_no,
                                      Room.id != r.id).first():
@@ -188,7 +228,7 @@ def patch_room(room_id: int, body: RoomPatch, user: User = Depends(get_current_u
         r.room_type_id = t.id
         info_changed = True
     if body.notes is not None and body.notes != r.notes:
-        r.notes = body.notes
+        r.notes = body.notes[:120]
         changed.append("更新备注")
         info_changed = True
     if not changed:  # 无实际变化不打日志
@@ -205,6 +245,7 @@ def patch_room(room_id: int, body: RoomPatch, user: User = Depends(get_current_u
 
 @router.delete("/rooms/{room_id}")
 def delete_room(room_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    require_roles(user, _ADMIN_ROLES, "仅管理员可删除客房")
     r = db.get(Room, room_id)
     if not r or (not can_access_hotel(db, user, r.hotel_id)):
         raise HTTPException(404, "客房不存在")
@@ -227,8 +268,8 @@ def available_rooms(room_type_id: int, check_in: str, check_out: str,
                     hotel_id: int | None = None,
                     user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     hid = resolve_hotel_id(db, user, hotel_id)
-    cin = date.fromisoformat(check_in)
-    cout = date.fromisoformat(check_out)
+    cin = _parse_iso_date(check_in, "入住日期")
+    cout = _parse_iso_date(check_out, "离店日期")
     if cout <= cin:
         raise HTTPException(400, "离店日期必须晚于入住日期")
     # include_dirty / allow_prev_guest：入住放宽——空脏房、前客未退（在住）也可入选
@@ -255,7 +296,7 @@ def rooms_board(
 ):
     hid = resolve_hotel_id(db, user, hotel_id)
     days = max(1, min(60, days))
-    start_d = date.fromisoformat(start) if start else date.today() - timedelta(days=2)
+    start_d = _parse_iso_date(start, "起始日期") if start else date.today() - timedelta(days=2)
     end_d = start_d + timedelta(days=days)
 
     types = db.query(RoomType).filter(RoomType.hotel_id == hid).order_by(RoomType.id).all()
@@ -268,12 +309,47 @@ def rooms_board(
                         Reservation.check_out > start_d,
                         Reservation.status.in_(["pending", "confirmed", "checked_in", "checked_out"]))
                 .all())
-    channels = {c.id: c for c in db.query(Channel).filter(Channel.hotel_id == hid).all()}
-    guests = {g.id: g for g in db.query(Guest).filter(Guest.hotel_id == hid).all()}
+    # 批量预加载：消除逐块查 folio/payment、逐房查在住单与钟点档位的双重 N+1，且只加载本窗用到的 Guest
+    occ_room_ids = [r.id for r in rooms if r.status == "occupied"]
+    cur_in_by_room: dict[int, Reservation] = {}
+    if occ_room_ids:
+        for cr in (db.query(Reservation)
+                   .filter(Reservation.hotel_id == hid,
+                           Reservation.room_id.in_(occ_room_ids),
+                           Reservation.status == "checked_in")
+                   .order_by(Reservation.check_out.desc(), Reservation.id.desc())
+                   .all()):
+            cur_in_by_room.setdefault(cr.room_id, cr)
 
-    def totals(res_id: int) -> tuple[float, float]:
-        from app.deps import folio_totals
-        return folio_totals(db, res_id)
+    res_ids = [r.id for r in res_list]
+    charge_sums: dict[int, float] = {}
+    pay_sums: dict[int, float] = {}
+    if res_ids:
+        charge_sums = {
+            rid: money(total or 0)
+            for rid, total in db.query(FolioItem.reservation_id, sa_func.sum(FolioItem.amount))
+            .filter(FolioItem.reservation_id.in_(res_ids))
+            .group_by(FolioItem.reservation_id).all()
+        }
+        pay_sums = {
+            rid: money(total or 0)
+            for rid, total in db.query(Payment.reservation_id, sa_func.sum(Payment.amount))
+            .filter(Payment.reservation_id.in_(res_ids))
+            .group_by(Payment.reservation_id).all()
+        }
+
+    guest_ids = {r.guest_id for r in res_list} | {r.guest_id for r in cur_in_by_room.values()}
+    guests = ({g.id: g for g in db.query(Guest).filter(Guest.id.in_(guest_ids)).all()}
+              if guest_ids else {})
+    channels = {c.id: c for c in db.query(Channel).filter(Channel.hotel_id == hid).all()}
+
+    tiers_by_type: dict[int, list[dict]] = {}
+    type_ids = [t.id for t in types]
+    if type_ids:
+        for hr in (db.query(HourlyRate)
+                   .filter(HourlyRate.room_type_id.in_(type_ids))
+                   .order_by(HourlyRate.hours).all()):
+            tiers_by_type.setdefault(hr.room_type_id, []).append({"hours": hr.hours, "price": hr.price})
 
     blocks_by_room: dict[int, list[dict]] = {}
     occupied_by_day: list[set[int]] = [set() for _ in range(days)]
@@ -290,7 +366,8 @@ def rooms_board(
         span = col_end - col_start
         if span <= 0:
             continue
-        items_total, paid_total = totals(res.id)
+        items_total = charge_sums.get(res.id, 0.0)
+        paid_total = pay_sums.get(res.id, 0.0)
         block = {
             "id": res.id,
             "code": res.code,
@@ -354,12 +431,11 @@ def rooms_board(
         if not t_rooms:
             continue
         rooms_out = []
+        t_tiers = tiers_by_type.get(t.id, [])
         for r in t_rooms:
             current = None
             if r.status == "occupied":
-                cur = (db.query(Reservation)
-                       .filter(Reservation.room_id == r.id, Reservation.status == "checked_in")
-                       .order_by(Reservation.check_out.desc()).first())
+                cur = cur_in_by_room.get(r.id)
                 if cur:
                     g = guests.get(cur.guest_id)
                     current = {
@@ -377,10 +453,7 @@ def rooms_board(
                 "base_price": t.base_price,
                 "hourly_price": t.hourly_price,
                 # 钟点价档位 [{hours, price}]（price=该时长整单总价）；空 = 不支持钟点
-                "hourly_tiers": [
-                    {"hours": x.hours, "price": x.price}
-                    for x in db.query(HourlyRate).filter(HourlyRate.room_type_id == t.id).order_by(HourlyRate.hours).all()
-                ],
+                "hourly_tiers": t_tiers,
                 "current_guest": current["guest_name"] if current else None,
                 "current_check_out": current["check_out"] if current else None,
                 "current_code": current["code"] if current else None,

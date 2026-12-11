@@ -160,7 +160,7 @@ export default function Reservations() {
                       )}
                     </td>
                     <td data-label="状态">
-                      <span className={`badge ${RES_STATUS_BADGE[r.status]?.color}`}>
+                      <span className={`badge badge-${RES_STATUS_BADGE[r.status]?.color ?? 'gray'}`}>
                         {RES_STATUS_BADGE[r.status]?.label}{r.status === 'checked_in' && r.room_number ? ` · ${r.room_number}` : ''}
                       </span>
                     </td>

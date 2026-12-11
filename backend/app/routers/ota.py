@@ -17,13 +17,16 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
 from app.db import get_db
-from app.deps import (blocking_ids, can_access_hotel, fmt_money, free_rooms, get_current_user, log_op, money,
-                      resolve_hotel_id)
-from app.models import Channel, FolioItem, Guest, OtaAlert, Reservation, Room, RoomType, User
-from app.routers.reservations import cancel_reservation, gen_code, res_out, room_charge_total_of, upsert_guest
+from app.deps import (blocking_ids, can_access_hotel, fmt_money, free_rooms, get_current_user,
+                      lock_rooms_for_write, log_op, money, require_roles, resolve_hotel_id)
+from app.models import Channel, FolioItem, Guest, HourlyRate, OtaAlert, Reservation, Room, RoomType, User
+from app.routers.reservations import (cancel_reservation_in_tx, gen_code, res_out,
+                                      room_charge_total_of, upsert_guest)
 from app.schemas import OtaAlertBody, OtaCancelBody, OtaGuestBody, OtaModifyBody, OtaOrderBody
 
 router = APIRouter(prefix="/api/ota", tags=["ota"])
+_OTA_ROLES = ("platform_admin", "admin", "receptionist")
+_MAX_OTA_NIGHTS = 365
 
 _STATUS_LABEL = {"checked_in": "在住", "checked_out": "已离店", "no_show": "未到店"}
 
@@ -37,8 +40,8 @@ def _channel(db: Session, hid: int, channel_id: int) -> Channel:
 
 def _ref(raw: str) -> str:
     ref = (raw or "").strip()
-    # 预留「#间序号」后缀的列宽（external_ref 列 64）
-    if not ref or "#" in ref or len(ref) > 56:
+    # 预留「#间序号」后缀的列宽（external_ref 列 64）；严禁 SQL LIKE 通配符 % / _ / \ 注入
+    if not ref or "#" in ref or any(ch in ref for ch in ("%","_","\\")) or len(ref) > 56:
         raise HTTPException(400, "外部订单号无效")
     return ref
 
@@ -58,7 +61,10 @@ def _stay_span(body: OtaOrderBody | OtaModifyBody):
         raise HTTPException(400, "仅钟点房可指定入住时长")
     if body.check_out <= body.check_in:
         raise HTTPException(400, "离店日期必须晚于入住日期")
-    return body.check_in, body.check_out, (body.check_out - body.check_in).days, False
+    nights = (body.check_out - body.check_in).days
+    if nights > _MAX_OTA_NIGHTS:
+        raise HTTPException(400, f"入住晚数不能超过 {_MAX_OTA_NIGHTS} 晚")
+    return body.check_in, body.check_out, nights, False
 
 
 def _room_index(r: Reservation) -> int:
@@ -91,9 +97,10 @@ def _set_room_charge(db: Session, r: Reservation, total: float, units: int, hour
 
 
 def _rows_of(db: Session, hid: int, channel_id: int, ref: str) -> list[Reservation]:
+    escaped = ref.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
     return (db.query(Reservation)
             .filter(Reservation.hotel_id == hid, Reservation.channel_id == channel_id,
-                    Reservation.external_ref.like(f"{ref}#%"))
+                    Reservation.external_ref.like(f"{escaped}#%", escape="\\"))
             .order_by(Reservation.id).all())
 
 
@@ -130,18 +137,25 @@ def _alert_out(db: Session, a: OtaAlert) -> dict:
 @router.post("/orders")
 def sync_order(body: OtaOrderBody, hotel_id: int | None = None,
                user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    require_roles(user, _OTA_ROLES, "无权限执行 OTA 同步")
     hid = resolve_hotel_id(db, user, hotel_id)
     ch = _channel(db, hid, body.channel_id)
+    if not ch.is_active:
+        raise HTTPException(400, f"预订渠道「{ch.name}」已停用")
     ref = _ref(body.external_ref)
     rt = db.get(RoomType, body.room_type_id)
     if not rt or rt.hotel_id != hid:
         raise HTTPException(400, "房型不存在")
     cin, cout, units, hourly = _stay_span(body)
+    if hourly and not db.query(HourlyRate).filter(HourlyRate.room_type_id == rt.id).first():
+        raise HTTPException(400, f"房型「{rt.name}」未配置钟点价档位")
 
+    lock_rooms_for_write(db, hid, room_type_id=rt.id)
     existing = {r.external_ref: r for r in _rows_of(db, hid, ch.id, ref)}
     # 按分均摊，余数分给前几间，保证各间房费之和 = 结算总价
     base_cents, rem = divmod(round(body.settle_total * 100), body.room_count)
-    guest_name = body.guest_name.strip() or f"{ch.name}客人"
+    guest_name = (body.guest_name.strip() or f"{ch.name}客人")[:40]
+    guest_phone = (body.guest_phone or "").strip()[:20]
     remark = body.remark.strip()
     notes = (f"{ch.name}单号 {ref}" + (f" · {remark}" if remark else ""))[:200]
 
@@ -158,7 +172,7 @@ def sync_order(body: OtaOrderBody, hotel_id: int | None = None,
             continue
         room = _pick(free)
         if guest is None:
-            guest = upsert_guest(db, hid, guest_name, body.guest_phone, "")
+            guest = upsert_guest(db, hid, guest_name, guest_phone, "")
         room_total = money((base_cents + (1 if i <= rem else 0)) / 100)
         rate = money(room_total / units)
         r = Reservation(
@@ -196,6 +210,7 @@ def sync_order(body: OtaOrderBody, hotel_id: int | None = None,
 @router.post("/orders/cancel")
 def sync_cancel(body: OtaCancelBody, hotel_id: int | None = None,
                 user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    require_roles(user, _OTA_ROLES, "无权限执行 OTA 同步")
     hid = resolve_hotel_id(db, user, hotel_id)
     ch = _channel(db, hid, body.channel_id)
     ref = _ref(body.external_ref)
@@ -208,7 +223,7 @@ def sync_cancel(body: OtaCancelBody, hotel_id: int | None = None,
         if r.status == "cancelled":
             already.append(r.code)
         elif r.status in ("pending", "confirmed"):
-            cancel_reservation(r.id, user, db)  # 复用前台取消口径（清收款 + 留痕），内部自行提交
+            cancel_reservation_in_tx(db, r, user)  # 同一事务内原子取消多间，末尾统一提交
             cancelled.append(r.code)
         else:
             manual.append(r)
@@ -224,7 +239,7 @@ def sync_cancel(body: OtaCancelBody, hotel_id: int | None = None,
             db, hid, ch, ref, "cancel_manual",
             f"{ch.name}已取消订单，客人已入住：{g.name if g else ''}",
             f"{ch.name}单号 {ref} · {'、'.join(parts)}。系统未自动处理，请核实后人工处理")
-        db.commit()
+    db.commit()
     return {"cancelled": cancelled, "already": already,
             "manual": [r.code for r in manual], "alert_id": alert.id if alert else None}
 
@@ -233,11 +248,8 @@ def sync_cancel(body: OtaCancelBody, hotel_id: int | None = None,
 @router.post("/orders/modify")
 def sync_modify(body: OtaModifyBody, hotel_id: int | None = None,
                 user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    """改签：按间序号逐间对齐，原地改已登记的预订。
-
-    待确认 / 已确认 → 改住期 / 房型 / 房费（原房在新住期还空着就不换房，否则换同房型空房）；
-    已入住 / 离店、或新住期无房可换 → 不动，写 modify_manual 提醒；
-    间数变多 → 补排新间；间数变少 → 取消多出的间。已取消的间不复活。"""
+    """改签：按间序号逐间对齐，原地改已登记的预订。"""
+    require_roles(user, _OTA_ROLES, "无权限执行 OTA 同步")
     hid = resolve_hotel_id(db, user, hotel_id)
     ch = _channel(db, hid, body.channel_id)
     ref = _ref(body.external_ref)
@@ -246,6 +258,10 @@ def sync_modify(body: OtaModifyBody, hotel_id: int | None = None,
     if not rt or rt.hotel_id != hid:
         raise HTTPException(400, "房型不存在")
     cin, cout, units, hourly = _stay_span(body)
+    if hourly and not db.query(HourlyRate).filter(HourlyRate.room_type_id == rt.id).first():
+        raise HTTPException(400, f"房型「{rt.name}」未配置钟点价档位")
+
+    lock_rooms_for_write(db, hid, room_type_id=rt.id)
     rows = _rows_of(db, hid, ch.id, ref)
     if not any(r.status != "cancelled" for r in rows):
         raise HTTPException(404, "未找到该外部订单的有效预订")
@@ -257,8 +273,9 @@ def sync_modify(body: OtaModifyBody, hotel_id: int | None = None,
     gname = guest.name if guest else ""
     base_cents, rem = divmod(round(body.settle_total * 100), body.room_count)
     span = f"{cin:%m/%d}–{cout:%m/%d}" + (f" · 钟点 {body.hours} 小时" if hourly else "")
-    new_notes = rows[0].notes.replace(f"{ch.name}单号 {ref}", f"{ch.name}单号 {new_ref}")
+    new_notes = rows[0].notes.replace(f"{ch.name}单号 {ref}", f"{ch.name}单号 {new_ref}")[:200]
     updated, unchanged, created, manual, manual_desc = [], [], [], [], []
+    rebind_rows: list[Reservation] = []
     short = 0
     for i in range(1, body.room_count + 1):
         total = money((base_cents + (1 if i <= rem else 0)) / 100)
@@ -296,6 +313,7 @@ def sync_modify(body: OtaModifyBody, hotel_id: int | None = None,
                 == (rt.id, cin, cout, body.stay_type, body.hours if hourly else 0)
                 and abs(old_total - total) < 0.005):
             unchanged.append(r.code)
+            rebind_rows.append(r)
             continue
         old_room = db.get(Room, r.room_id) if r.room_id else None
         room = old_room
@@ -315,6 +333,7 @@ def sync_modify(body: OtaModifyBody, hotel_id: int | None = None,
         log_op(db, hid, user, "reservation_move", "reservation", r.id,
                f"{ch.name}改签 · {r.code}（{gname}）：{before} → {room.room_number} 房 · {span} · ¥{fmt_money(total)}")
         updated.append(r.code)
+        rebind_rows.append(r)
 
     to_cancel = []
     for idx, r in sorted(by_idx.items()):
@@ -326,11 +345,16 @@ def sync_modify(body: OtaModifyBody, hotel_id: int | None = None,
             manual.append(r.code)
             manual_desc.append(f"{r.code}（{_STATUS_LABEL.get(r.status, r.status)}，改签后间数减少）")
 
-    # 改签生成了新单号：整单改挂新单号，原单号随后的取消推送就不会再撤掉这些预订
+    # 改签生成了新单号：仅将本次成功对齐的有效间改挂新单号（不动已取消、待取消或人工跳过的间）
     if new_ref != ref:
-        for r in rows:
+        for r in rebind_rows:
             r.external_ref = f"{new_ref}#{_room_index(r)}"
-            r.notes = r.notes.replace(f"{ch.name}单号 {ref}", f"{ch.name}单号 {new_ref}")
+            r.notes = r.notes.replace(f"{ch.name}单号 {ref}", f"{ch.name}单号 {new_ref}")[:200]
+
+    removed = []
+    for r in to_cancel:
+        cancel_reservation_in_tx(db, r, user)
+        removed.append(r.code)
 
     alert = None
     if manual_desc or short:
@@ -341,10 +365,6 @@ def sync_modify(body: OtaModifyBody, hotel_id: int | None = None,
             f"{ch.name}单号 {new_ref}{f'（原单 {ref}）' if new_ref != ref else ''} 改为 {rt.name} × "
             f"{body.room_count} 间 · {span}：{'；'.join(parts)}。系统未自动处理，请核实后人工处理")
     db.commit()
-    removed = []
-    for r in to_cancel:
-        cancel_reservation(r.id, user, db)  # 复用前台取消口径（清收款 + 留痕），内部自行提交
-        removed.append(r.code)
     return {"updated": updated, "unchanged": unchanged, "created": created, "removed": removed,
             "manual": manual, "short": short, "alert_id": alert.id if alert else None, "guest_name": gname}
 
@@ -353,10 +373,8 @@ def sync_modify(body: OtaModifyBody, hotel_id: int | None = None,
 @router.post("/orders/guest")
 def sync_guest_name(body: OtaGuestBody, hotel_id: int | None = None,
                     user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    """渠道建单时只给了打码名（刘*）→ 读到全名后改挂到全名客户档案。
-
-    只替换仍是打码名的预订（前台已手工改过名的不覆盖）；打码名档案可能被多笔订单共用
-    （无手机号按姓名归档），所以不改档案本身，而是把本单改挂到全名档案。"""
+    """渠道建单时只给了打码名（刘*）→ 读到全名后改挂到全名客户档案。"""
+    require_roles(user, _OTA_ROLES, "无权限执行 OTA 同步")
     hid = resolve_hotel_id(db, user, hotel_id)
     ch = _channel(db, hid, body.channel_id)
     ref = _ref(body.external_ref)
@@ -374,10 +392,15 @@ def sync_guest_name(body: OtaGuestBody, hotel_id: int | None = None,
         if "*" not in old.name:
             skipped.append(r.code)
             continue
-        g = upsert_guest(db, hid, name, old.phone or "", "")
-        r.guest_id = g.id
+        old_name = old.name
+        if old.phone:
+            # 手机号已绑定在旧打码档案上：直接原地更正姓名（避免 upsert_guest 按手机号命中后静默不改名）
+            old.name = name
+        else:
+            g = upsert_guest(db, hid, name, "", "")
+            r.guest_id = g.id
         log_op(db, hid, user, "reservation_edit", "reservation", r.id,
-               f"{ch.name}同步 · 客人姓名 {old.name} → {name}（{r.code}）")
+               f"{ch.name}同步 · 客人姓名 {old_name} → {name}（{r.code}）")
         updated.append(r.code)
     db.commit()
     return {"updated": updated, "skipped": skipped}
@@ -387,6 +410,7 @@ def sync_guest_name(body: OtaGuestBody, hotel_id: int | None = None,
 @router.get("/alerts")
 def list_alerts(hotel_id: int | None = Query(default=None), include_resolved: bool = False,
                 user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    require_roles(user, _OTA_ROLES, "无权限查看 OTA 提醒")
     hid = resolve_hotel_id(db, user, hotel_id)
     q = db.query(OtaAlert).filter(OtaAlert.hotel_id == hid)
     if not include_resolved:
@@ -397,6 +421,7 @@ def list_alerts(hotel_id: int | None = Query(default=None), include_resolved: bo
 @router.post("/alerts")
 def create_alert(body: OtaAlertBody, hotel_id: int | None = None,
                  user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    require_roles(user, _OTA_ROLES, "无权限创建 OTA 提醒")
     hid = resolve_hotel_id(db, user, hotel_id)
     ch = _channel(db, hid, body.channel_id)
     ref = (body.external_ref or "").strip()[:56]
@@ -409,6 +434,7 @@ def create_alert(body: OtaAlertBody, hotel_id: int | None = None,
 
 @router.post("/alerts/{alert_id}/resolve")
 def resolve_alert(alert_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    require_roles(user, _OTA_ROLES, "无权限处理 OTA 提醒")
     a = db.get(OtaAlert, alert_id)
     if not a or not can_access_hotel(db, user, a.hotel_id):
         raise HTTPException(404, "提醒不存在")

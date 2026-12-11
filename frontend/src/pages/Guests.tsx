@@ -54,7 +54,9 @@ export default function Guests() {
         </div>
       </div>
 
-      {list.isLoading ? <Spinner /> : (
+      {list.isLoading ? <Spinner /> : list.isError ? (
+        <div className="card card-pad"><p className="hint warn">客户列表加载失败：{(list.error as any)?.message ?? '请稍后重试'}</p></div>
+      ) : (
         <div className="card">
           <div className="table-wrap">
             <table className="table">
@@ -62,7 +64,7 @@ export default function Guests() {
                 <tr><th>客人名称</th><th>电话</th><th>证件号</th><th>备注</th><th className="num">历史入住</th><th className="num">累计消费</th><th>最近入住</th><th>操作</th></tr>
               </thead>
               <tbody>
-                {list.data!.map(g => (
+                {(list.data ?? []).map(g => (
                   <tr key={g.id}>
                     <td data-label="客人名称">
                       <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
@@ -83,7 +85,7 @@ export default function Guests() {
                     <td className="no-label"><button className="btn btn-quiet btn-sm" onClick={() => setDetail(g)}>查看档案</button></td>
                   </tr>
                 ))}
-                {list.data!.length === 0 && <tr><td colSpan={8} className="muted" style={{ textAlign: 'center', padding: 32 }}>暂无客户</td></tr>}
+                {(list.data ?? []).length === 0 && <tr><td colSpan={8} className="muted" style={{ textAlign: 'center', padding: 32 }}>暂无客户</td></tr>}
               </tbody>
             </table>
           </div>

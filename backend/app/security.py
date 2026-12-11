@@ -12,6 +12,9 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from app.config import DATA_SECRET_KEY, JWT_EXPIRE_HOURS, JWT_SECRET
 
 _ITERATIONS = 60_000
+_MAX_PASSWORD_LEN = 256
+# 虚拟哈希串：用户不存在时执行一次等耗时哈希，减少用户名枚举时序差
+_DUMMY_HASH = f"{'0' * 32}${'0' * 64}"
 
 
 def hash_password(password: str) -> str:
@@ -21,6 +24,8 @@ def hash_password(password: str) -> str:
 
 
 def verify_password(password: str, stored: str) -> bool:
+    if not password or len(password) > _MAX_PASSWORD_LEN:
+        return False
     try:
         salt, expected = stored.split("$", 1)
     except ValueError:
@@ -29,23 +34,38 @@ def verify_password(password: str, stored: str) -> bool:
     return hmac.compare_digest(calc, expected)
 
 
+def dummy_verify_password(password: str) -> None:
+    """用户不存在时的虚拟校验，平衡响应耗时"""
+    verify_password((password or "")[:_MAX_PASSWORD_LEN], _DUMMY_HASH)
+
+
 # ---- PII 字段静态加密（客人证件号）：AES-256-GCM，密钥来自 DATA_SECRET_KEY ----
 # 目标：数据库泄露时证件号不可读（密钥只在应用配置，不落库）。API 层解密后仍返回明文
 # （客户页明文口径不变），所以这是纯存储侧改造，前端零改动。enc1: 版本前缀为将来换钥留口。
 _ENC_PREFIX = "enc1:"
+_cached_aead: tuple[str, AESGCM] | None = None
 
 
-def _field_key() -> bytes:
-    """任意长度口令派生 32 字节 AES-256 密钥。"""
-    return hashlib.sha256(DATA_SECRET_KEY.encode()).digest()
+def _field_aead() -> AESGCM:
+    """按当前 DATA_SECRET_KEY 缓存 AESGCM 实例，避免全表解密时重复 SHA-256 派生。"""
+    global _cached_aead
+    if _cached_aead is None or _cached_aead[0] != DATA_SECRET_KEY:
+        key = hashlib.sha256(DATA_SECRET_KEY.encode()).digest()
+        _cached_aead = (DATA_SECRET_KEY, AESGCM(key))
+    return _cached_aead[1]
 
 
-def encrypt_field(plain: str) -> str:
-    """明文 → `enc1:` + base64(nonce ‖ 密文+GCM tag)。空值原样返回；已加密值幂等。"""
-    if not plain or plain.startswith(_ENC_PREFIX):
+def encrypt_field(plain: str, *, allow_prefixed: bool = False) -> str:
+    """明文 → `enc1:` + base64(nonce ‖ 密文+GCM tag)。空值原样返回。
+
+    allow_prefixed=False（默认）：即使外部输入自带 `enc1:` 前缀也正常加密，
+    防止恶意输入毒化库内数据导致 decrypt_field 全店 500；仅存量回填传 True。"""
+    if not plain:
+        return plain
+    if allow_prefixed and plain.startswith(_ENC_PREFIX):
         return plain
     nonce = os.urandom(12)
-    sealed = AESGCM(_field_key()).encrypt(nonce, plain.encode(), None)
+    sealed = _field_aead().encrypt(nonce, plain.encode(), None)
     return _ENC_PREFIX + base64.b64encode(nonce + sealed).decode()
 
 
@@ -55,8 +75,10 @@ def decrypt_field(stored: str) -> str:
         return stored
     try:
         raw = base64.b64decode(stored[len(_ENC_PREFIX):])
+        if len(raw) < 28:  # 12 字节 nonce + 16 字节 GCM tag
+            raise ValueError("密文长度非法")
         nonce, sealed = raw[:12], raw[12:]
-        return AESGCM(_field_key()).decrypt(nonce, sealed, None).decode()
+        return _field_aead().decrypt(nonce, sealed, None).decode()
     except Exception as exc:
         raise ValueError("字段密文解密失败：DATA_SECRET_KEY 与加密时不一致或密文已损坏") from exc
 
@@ -70,12 +92,13 @@ def mask_id_number(value: str) -> str:
     return f"{value[:3]}***{value[-4:]}"
 
 
-def create_token(user_id: int, hotel_id: int | None, role: str, name: str) -> str:
+def create_token(user_id: int, hotel_id: int | None, role: str, name: str, token_version: int = 0) -> str:
     payload = {
         "sub": str(user_id),
         "hotel_id": hotel_id,
         "role": role,
         "name": name,
+        "ver": token_version,
         "exp": datetime.now(timezone.utc) + timedelta(hours=JWT_EXPIRE_HOURS),
     }
     return jwt.encode(payload, JWT_SECRET, algorithm="HS256")

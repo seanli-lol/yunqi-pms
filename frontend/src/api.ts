@@ -1,5 +1,6 @@
 /* API 客户端：JWT + 酒店上下文注入 */
 import { useQuery } from '@tanstack/react-query'
+import { isNativeApp } from './mobile/platform'
 
 export interface LoginUser {
   id: number
@@ -15,18 +16,39 @@ export interface LoginUser {
 
 const API_BASE_KEY = 'pms_api_base'
 
-/** 后端基址：Web 构建默认空串（同源相对路径 /api）；Capacitor App 可由构建 env 或登录页覆写 */
-export function getApiBase(): string {
+function validateApiBase(raw: string): string {
+  const clean = raw.trim().replace(/\/+$/, '')
+  if (!clean) return ''
+  let parsed: URL
   try {
-    const custom = localStorage.getItem(API_BASE_KEY)?.trim()
-    if (custom) return custom.replace(/\/+$/, '')
-  } catch { /* ignore */ }
+    parsed = new URL(clean)
+  } catch {
+    throw new Error('服务器地址格式无效，请填写完整 URL（如 https://example.com:8081）')
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error('服务器地址不能包含账号密码')
+  }
+  const isLocal = parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1' || parsed.hostname === '10.0.2.2'
+  if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && isLocal)) {
+    throw new Error('生产服务器地址必须使用 https:// 协议')
+  }
+  return parsed.origin + (parsed.pathname === '/' ? '' : parsed.pathname.replace(/\/+$/, ''))
+}
+
+/** 后端基址：Web 构建固定同源相对 /api（忽略 localStorage 防 XSS 劫持凭据）；Capacitor 原生 App 支持自定义 */
+export function getApiBase(): string {
+  if (isNativeApp()) {
+    try {
+      const custom = localStorage.getItem(API_BASE_KEY)?.trim()
+      if (custom) return validateApiBase(custom)
+    } catch { /* ignore invalid stored url */ }
+  }
   const envBase = (import.meta.env.VITE_API_BASE as string | undefined)?.trim()
   return envBase ? envBase.replace(/\/+$/, '') : ''
 }
 
 export function setApiBase(url: string) {
-  const clean = url.trim().replace(/\/+$/, '')
+  const clean = validateApiBase(url)
   try {
     if (clean) localStorage.setItem(API_BASE_KEY, clean)
     else localStorage.removeItem(API_BASE_KEY)
@@ -109,10 +131,13 @@ export class ApiError extends Error {
 }
 
 // 静默续期单飞：并发请求共享同一个 refresh，避免轮换令牌被并发消费
-let refreshing: Promise<boolean> | null = null
+let refreshing: Promise<'ok' | 'unauthorized' | 'network'> | null = null
+let redirectingToLogin = false
 
-async function refreshSession(): Promise<boolean> {
-  if (!refreshToken) return false
+async function refreshSession(failedToken?: string | null): Promise<'ok' | 'unauthorized' | 'network'> {
+  // 若另一并发请求刚刚已经刷新成功并换出新 token，直接复用不再二次轮换
+  if (failedToken && token && token !== failedToken) return 'ok'
+  if (!refreshToken) return 'unauthorized'
   if (refreshing) return refreshing
   refreshing = (async () => {
     try {
@@ -122,22 +147,34 @@ async function refreshSession(): Promise<boolean> {
         body: JSON.stringify({ refresh_token: refreshToken }),
       })
       if (!res.ok) {
-        clearAuthStorage()
-        return false
+        if (res.status === 401 || res.status === 403) {
+          clearAuthStorage()
+          return 'unauthorized'
+        }
+        return 'network'
       }
       const d = await res.json()
       setAuthToken(d.token)
       setRefreshToken(d.refresh_token)
       setTokenExpiry(Date.now() + d.expires_in * 1000)
-      return true
+      return 'ok'
     } catch {
-      clearAuthStorage()
-      return false
+      // 网络抖动/弱网超时不清空本地登录态，避免误踢下线
+      return 'network'
     } finally {
       refreshing = null
     }
   })()
   return refreshing
+}
+
+function redirectToLoginOnce() {
+  if (redirectingToLogin) return
+  redirectingToLogin = true
+  clearAuthStorage()
+  if (window.location.pathname !== '/login') {
+    window.location.href = '/login'
+  }
 }
 
 async function request<T = any>(method: string, path: string, body?: any, opts?: { skipHotel?: boolean }): Promise<T> {
@@ -147,8 +184,9 @@ async function request<T = any>(method: string, path: string, body?: any, opts?:
   }
 
   const send = async () => {
+    const usedToken = token
     const headers: Record<string, string> = {}
-    if (token) headers.Authorization = `Bearer ${token}`
+    if (usedToken) headers.Authorization = `Bearer ${usedToken}`
     let url = path
     let payload: string | undefined
 
@@ -156,35 +194,50 @@ async function request<T = any>(method: string, path: string, body?: any, opts?:
       headers['Content-Type'] = 'application/json'
       payload = JSON.stringify(body)
     }
-    // 平台管理员的业务请求自动注入当前酒店
-    if (!opts?.skipHotel && hotelResolver() !== null) {
+    // 平台管理员/多店员工的业务请求自动注入当前酒店（避免重复拼接 hotel_id 或污染数组 body）
+    const activeHotel = hotelResolver()
+    if (!opts?.skipHotel && activeHotel !== null) {
+      const hasHotelQuery = /(?:[?&])hotel_id=/.test(url)
       if (method === 'GET') {
-        url += (path.includes('?') ? '&' : '?') + `hotel_id=${hotelResolver()}`
+        if (!hasHotelQuery) url += (url.includes('?') ? '&' : '?') + `hotel_id=${activeHotel}`
       } else if (payload) {
         try {
           const obj = JSON.parse(payload)
-          if (obj.hotel_id === undefined) obj.hotel_id = hotelResolver()
-          payload = JSON.stringify(obj)
+          if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
+            if (obj.hotel_id === undefined) obj.hotel_id = activeHotel
+            payload = JSON.stringify(obj)
+          } else if (!hasHotelQuery) {
+            url += (url.includes('?') ? '&' : '?') + `hotel_id=${activeHotel}`
+          }
         } catch { /* ignore */ }
-      } else {
-        url += (path.includes('?') ? '&' : '?') + `hotel_id=${hotelResolver()}`
+      } else if (!hasHotelQuery) {
+        url += (url.includes('?') ? '&' : '?') + `hotel_id=${activeHotel}`
       }
     }
-    return fetch(apiUrl(url), { method, headers, body: payload })
+    const res = await fetch(apiUrl(url), { method, headers, body: payload })
+    return { res, usedToken }
   }
 
-  let res = await send()
+  let { res, usedToken } = await send()
   // 登录态失效：先用刷新令牌静默续期并重试一次（鉴权依赖在 handler 前抛 401，重试无副作用）
   if (res.status === 401 && !path.startsWith('/api/auth/')) {
-    const ok = await refreshSession()
-    if (ok) res = await send()
-    if (!ok || res.status === 401) {
-      clearAuthStorage()
-      window.location.href = '/login'
+    const status = await refreshSession(usedToken)
+    if (status === 'ok') {
+      ;({ res } = await send())
+    }
+    if (status === 'unauthorized' || (status === 'ok' && res.status === 401)) {
+      redirectToLoginOnce()
     }
   }
   const text = await res.text()
-  const data = text ? JSON.parse(text) : null
+  let data: any = null
+  if (text) {
+    try {
+      data = JSON.parse(text)
+    } catch {
+      data = res.ok ? text : `服务器响应异常（HTTP ${res.status}）`
+    }
+  }
   if (!res.ok) throw new ApiError(res.status, data)
   return data as T
 }

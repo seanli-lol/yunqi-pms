@@ -69,18 +69,24 @@ def get_current_user(
     user = db.get(User, user_id)
     if user is None or not user.is_active:
         raise HTTPException(401, "账号不存在或已停用")
+    if int(payload.get("ver", 0)) != (user.token_version or 0):
+        raise HTTPException(401, "登录已失效，请重新登录")
     return user
 
 
 def resolve_hotel_id(db: Session, user: User, hotel_id: int | None) -> int:
     """酒店上下文：员工默认主店；绑定多店的员工可显式传 hotel_id 切到绑定集合内的店；
-    平台管理员必须显式指定 hotel_id（无主店可回落）"""
+    显式传未绑定酒店直接 403（不再静默回落主店防错写）；平台管理员必须显式指定存在的 hotel_id。"""
     if user.role == "platform_admin":
         if not hotel_id:
             raise HTTPException(400, "平台管理员需要指定 hotel_id")
+        if not db.get(Hotel, hotel_id):
+            raise HTTPException(404, "酒店不存在")
         return hotel_id
-    if hotel_id and hotel_id in bound_hotel_ids(db, user):
-        return hotel_id  # 多店员工显式切店：仅放行绑定集合内的店
+    if hotel_id is not None:
+        if hotel_id in bound_hotel_ids(db, user):
+            return hotel_id
+        raise HTTPException(403, "无权限访问该酒店")
     return user.hotel_id
 
 
@@ -89,23 +95,59 @@ def require_platform_admin(user: User) -> None:
         raise HTTPException(403, "仅平台管理员可执行此操作")
 
 
-def log_op(
+def require_roles(user: User, roles: tuple[str, ...], detail: str = "无权限执行此操作") -> None:
+    if user.role not in roles:
+        raise HTTPException(403, detail)
+
+
+def lock_rooms_for_write(
     db: Session,
     hotel_id: int,
+    *,
+    room_id: int | None = None,
+    room_type_id: int | None = None,
+) -> None:
+    """在 MySQL/PostgreSQL 写事务中对目标房或同房型客房加 SELECT ... FOR UPDATE 悲观锁，
+    消除并发排房/改期/延住超卖竞态（SQLite 不支持行锁，事务级串行由 busy_timeout 兜底）。"""
+    bind = db.get_bind()
+    if bind is None or bind.dialect.name == "sqlite":
+        return
+    q = db.query(Room.id).filter(Room.hotel_id == hotel_id)
+    if room_id is not None:
+        q = q.filter(Room.id == room_id)
+    elif room_type_id is not None:
+        q = q.filter(Room.room_type_id == room_type_id)
+    q.order_by(Room.id).with_for_update().all()
+
+
+def lock_reservation(db: Session, res_id: int) -> Reservation | None:
+    """按主键锁单条预订行（MySQL 下使用 FOR UPDATE 防止并发退房/收款/删款/合并竞态）"""
+    q = db.query(Reservation).filter(Reservation.id == res_id)
+    bind = db.get_bind()
+    if bind is not None and bind.dialect.name != "sqlite":
+        q = q.with_for_update()
+    return q.first()
+
+
+def log_op(
+    db: Session,
+    hotel_id: int | None,
     user: User,
     action: str,
     object_type: str = "",
     object_id: int | None = None,
     summary: str = "",
 ) -> None:
+    if hotel_id is None:
+        return  # 平台级无归属酒店操作不写入酒店操作日志表（OperationLog.hotel_id 非空）
     db.add(OperationLog(
         hotel_id=hotel_id,
         user_id=user.id,
-        operator_name=user.name,
-        action=action,
-        object_type=object_type,
+        operator_name=(user.name or "")[:40],
+        action=action[:30],
+        object_type=object_type[:30],
         object_id=object_id,
-        summary=summary,
+        summary=(summary or "")[:200],
     ))
 
 

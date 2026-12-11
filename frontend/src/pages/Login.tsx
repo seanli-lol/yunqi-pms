@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Monitor, Moon, Sun } from 'lucide-react'
 import { api, getApiBase, setApiBase } from '../api'
@@ -18,12 +18,15 @@ export default function Login() {
   const { login } = useAuth()
   const isMobile = useIsMobileApp()
   const native = isNativeApp()
-  const [username, setUsername] = useState('zhouqi')
-  const [password, setPassword] = useState('123456')
+  const demoHint = import.meta.env.VITE_DEMO_HINT !== 'off'
+  const [username, setUsername] = useState(demoHint ? 'zhouqi' : '')
+  const [password, setPassword] = useState(demoHint ? '123456' : '')
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
   const [serverOpen, setServerOpen] = useState(false)
   const [serverUrl, setServerUrl] = useState(() => getApiBase())
+  const [configEpoch, setConfigEpoch] = useState(0)
+  const navTimerRef = useRef<number>(0)
   // 滑块验证码：挂载时轻量探测是否开启；开启时点击「登录」弹出安全验证浮层，滑过自动完成登录
   const [captchaEnabled, setCaptchaEnabled] = useState(true)
   const [captchaOpen, setCaptchaOpen] = useState(false)
@@ -42,7 +45,9 @@ export default function Login() {
       })
       .catch(() => { /* 默认按开启处理，避免漏弹验证 */ })
     return () => { alive = false }
-  }, [])
+  }, [configEpoch])
+
+  useEffect(() => () => window.clearTimeout(navTimerRef.current), [])
 
   const doLogin = async (captchaToken: string | null) => {
     setCaptchaOpen(false)
@@ -52,7 +57,7 @@ export default function Login() {
       // 账号密码直登：员工默认进主店，绑定多店的账号在顶栏切换（不再选店，无管理员入口）
       await login(username, password, captchaToken || null)
       toast('登录成功')
-      setTimeout(() => nav(isMobile ? '/rooms' : '/'), 400)
+      navTimerRef.current = window.setTimeout(() => nav(isMobile ? '/rooms' : '/'), 400)
     } catch (e: any) {
       setErr(e.message ?? '登录失败')
       setBusy(false)
@@ -128,9 +133,15 @@ export default function Login() {
                   type="button"
                   className="btn btn-ghost btn-sm"
                   onClick={() => {
-                    setApiBase(serverUrl)
-                    toast('服务器地址已保存')
-                    setServerOpen(false)
+                    try {
+                      setApiBase(serverUrl)
+                      setServerUrl(getApiBase())
+                      setConfigEpoch(v => v + 1)
+                      toast('服务器地址已保存')
+                      setServerOpen(false)
+                    } catch (e: any) {
+                      toast(e?.message || '服务器地址无效')
+                    }
                   }}
                 >
                   保存

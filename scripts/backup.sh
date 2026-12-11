@@ -25,6 +25,8 @@
 #   - 备份成功后立刻校验（gzip -t + 是否含 CREATE TABLE），空文件/截断文件当失败处理
 #     —— 一个 0 字节的"备份"比没有备份更危险，它会让人以为有退路。
 set -euo pipefail
+# 备份文件含客户姓名、手机号与账务数据，强制仅属主可读写（600/700）
+umask 077
 
 BACKUP_DIR="${BACKUP_DIR:-$HOME/backups}"
 KEEP_DAYS="${KEEP_DAYS:-14}"
@@ -43,7 +45,7 @@ die() {
   exit 1
 }
 
-mkdir -p "$BACKUP_DIR"
+mkdir -m 700 -p "$BACKUP_DIR"
 
 STAMP="$(ts)"
 OUT="$BACKUP_DIR/${BACKUP_PREFIX}-${STAMP}.sql.gz"
@@ -51,10 +53,9 @@ TMP="$OUT.part"
 
 log "开始备份 → $OUT"
 
-# 1) 导出 + 压缩。口令从容器内 $MYSQL_ROOT_PASSWORD 读，不出现在宿主机参数里。
-#    pipefail 已在顶部开启：mysqldump 失败会让整条管道失败，不会留下半个"成功"的文件。
+# 1) 导出 + 压缩。通过 MYSQL_PWD 环境变量传递口令，避免 -p 出现在进程表（ps aux / /proc/cmdline）中。
 if ! docker compose -f "$COMPOSE_FILE" exec -T "$MYSQL_SERVICE" \
-      sh -c 'exec mysqldump -uroot -p"$MYSQL_ROOT_PASSWORD" \
+      sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysqldump -uroot \
              --single-transaction --quick --routines --triggers \
              --default-character-set=utf8mb4 "$MYSQL_DATABASE"' \
       | gzip -9 > "$TMP"; then
@@ -80,20 +81,33 @@ fi
 
 mv "$TMP" "$OUT"
 
-# 3) 记录一行人能读的摘要（表数 + 关键行数），方便日后核对备份是否"真的完整"
+# 3) 记录一行人能读的摘要（单次解压统计表数与关键表 INSERT 数，避免空表 grep 返回 1 触发 pipefail 崩溃）
 SUMMARY="$BACKUP_DIR/${BACKUP_PREFIX}-${STAMP}.summary.txt"
 {
   echo "backup: ${BACKUP_PREFIX}-${STAMP}.sql.gz"
   echo "time:   $(date -Iseconds)"
   echo "size:   ${SIZE_BYTES} bytes"
-  echo "tables: $(gzip -dc "$OUT" | grep -c '^CREATE TABLE')"
-  for t in hotels rooms reservations guests payments folio_items users; do
-    n="$(gzip -dc "$OUT" | grep -o "INSERT INTO \`$t\`" | wc -l | tr -d ' ')"
-    echo "  $t: $n INSERT statements"
-  done
+  echo "tables: ${TABLE_COUNT}"
+  gzip -dc "$OUT" | awk '
+    BEGIN {
+      split("hotels rooms reservations guests payments folio_items users", tbls, " ")
+      for (i in tbls) cnt[tbls[i]] = 0
+    }
+    /^INSERT INTO `/ {
+      line = $0
+      sub(/^INSERT INTO `/, "", line)
+      sub(/`.*$/, "", line)
+      if (line in cnt) cnt[line]++
+    }
+    END {
+      for (i = 1; i <= length(tbls); i++) {
+        printf "  %s: %d INSERT statements\n", tbls[i], cnt[tbls[i]]
+      }
+    }
+  '
 } > "$SUMMARY"
 
-log "完成：$(du -h "$OUT" | cut -f1)  $(gzip -dc "$OUT" | grep -c '^CREATE TABLE') 张表"
+log "完成：$(du -h "$OUT" | cut -f1)  ${TABLE_COUNT} 张表"
 
 # 4) 清理过期备份（按修改时间，同时清掉配对的 summary）
 DELETED=0

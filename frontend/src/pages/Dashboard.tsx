@@ -1,14 +1,16 @@
 import { useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { api, fmtMoney, maskPhone, type DashData } from '../api'
-import { Badge, PageHead, Spinner, Stat, useToast } from '../ui'
+import { useAuth } from '../auth'
+import { Badge, PageHead, Spinner, Stat } from '../ui'
 
 export default function Dashboard() {
   const nav = useNavigate()
-  const toast = useToast()
+  const { activeHotelId, activeHotelName } = useAuth()
   const { data, isLoading } = useQuery({
-    queryKey: ['dashboard'],
+    queryKey: ['dashboard', activeHotelId],
     queryFn: () => api.get<DashData>('/api/dashboard'),
+    enabled: !!activeHotelId,
     refetchInterval: 30_000,
   })
 
@@ -20,7 +22,7 @@ export default function Dashboard() {
     <>
       <PageHead
         title="仪表盘"
-        desc={`${data.today_label} 星期${weekday} · 云栖酒店`}
+        desc={`${data.today_label} 星期${weekday} · ${activeHotelName || '云栖酒店'}`}
         actions={
           <>
             <button className="btn btn-ghost" onClick={() => nav('/reports')}>经营报表</button>

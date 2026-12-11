@@ -39,11 +39,16 @@ services:
       - --character-set-server=utf8mb4
       - --collation-server=utf8mb4_unicode_ci
     healthcheck:
-      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p$$MYSQL_ROOT_PASSWORD --silent"]
+      test: ["CMD-SHELL", "MYSQL_PWD=\"$$MYSQL_ROOT_PASSWORD\" mysqladmin ping -h 127.0.0.1 -uroot --silent"]
       interval: 5s
       timeout: 3s
       retries: 30
       start_period: 15s
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
 
   backend:
     build:
@@ -59,12 +64,19 @@ services:
       DB_USER: ${DB_USER:-pms}
       DB_PASSWORD: ${DB_PASSWORD:-pms123456}
       DB_NAME: ${DB_NAME:-pms}
-      JWT_SECRET: ${JWT_SECRET:-pms-dev-secret-2026}
+      APP_ENV: ${APP_ENV:-development}
+      STRICT_SECRETS: ${STRICT_SECRETS:-off}
+      JWT_SECRET: ${JWT_SECRET:-pms-dev-secret-2026-do-not-use-in-prod}
       DATA_SECRET_KEY: ${DATA_SECRET_KEY:-pms-dev-data-key-2026}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-123456}
       DEMO_ACCOUNTS: ${DEMO_ACCOUNTS:-on}
       CAPTCHA: ${CAPTCHA:-on}
       TZ: Asia/Shanghai                # 后端 datetime.now() 的「今天」按本地时区，容器缺省 UTC 会错位
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
     depends_on:
       mysql:
         condition: service_healthy
@@ -91,6 +103,16 @@ services:
     depends_on:
       backend:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1/api/health >/dev/null 2>&1 || exit 1"]
+      interval: 15s
+      timeout: 3s
+      retries: 5
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
 
 volumes:
   mysql-data:

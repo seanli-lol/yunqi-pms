@@ -103,6 +103,8 @@ def normalize_remote_dir(path: str) -> str:
     if not cleaned or cleaned == "/":
         return "/"
     parts = [p for p in cleaned.split("/") if p]
+    if any(p in (".", "..") or "\\" in p for p in parts):
+        raise WebDAVConfigError(f"远端目录路径非法（不允许相对路径段）：{path}")
     return "/" + "/".join(parts) if parts else "/"
 
 
@@ -141,6 +143,12 @@ class WebDAVConfig:
         parsed = urllib.parse.urlsplit(url)
         if parsed.scheme not in ("http", "https") or not parsed.hostname:
             raise WebDAVConfigError(f"WEBDAV_URL 格式无效：{url}")
+        allow_http = os.environ.get("WEBDAV_ALLOW_INSECURE_HTTP", "").lower() in ("1", "true", "yes", "on")
+        is_local = parsed.hostname in ("localhost", "127.0.0.1", "::1")
+        if parsed.scheme == "http" and not (is_local or allow_http):
+            raise WebDAVConfigError(
+                f"WEBDAV_URL 必须使用 https://（避免明文传输 Basic Auth 与数据库备份）：{url}"
+            )
 
         remote_dir = normalize_remote_dir(os.environ.get("WEBDAV_REMOTE_DIR", DEFAULT_REMOTE_DIR))
 
@@ -202,6 +210,8 @@ class WebDAVClient:
 
     def _build_path(self, rel_path: str, *, trailing_slash: bool = False) -> str:
         segments = [p for p in rel_path.strip("/").split("/") if p]
+        if any(seg in (".", "..") or "\\" in seg for seg in segments):
+            raise WebDAVError(f"非法的 WebDAV 路径段：{rel_path}")
         quoted = [urllib.parse.quote(seg, safe="") for seg in segments]
         parts = [self._base_path] if self._base_path else []
         parts.extend(quoted)
@@ -264,7 +274,11 @@ class WebDAVClient:
                     conn.send(body)
 
                 resp = conn.getresponse()
-                resp_body = resp.read()
+                # 响应体读取设 4 MiB 上限，防止异常/恶意超大 XML 导致内存耗尽
+                max_resp = 4 * 1024 * 1024
+                resp_body = resp.read(max_resp + 1)
+                if len(resp_body) > max_resp:
+                    raise WebDAVRequestError(f"WebDAV {method} {path} 响应体超过 4 MiB 上限", status=resp.status)
                 resp_headers = {k.lower(): v for k, v in resp.getheaders()}
                 if _is_retryable_status(resp.status) and attempt < self.config.retry_count:
                     last_err = WebDAVRequestError(
@@ -583,7 +597,7 @@ class WebDAVClient:
         for path in local_candidates:
             existing = remote_files.get(path.name)
             local_size = path.stat().st_size
-            if existing is not None and (existing.size is None or existing.size == local_size):
+            if existing is not None and existing.size is not None and existing.size == local_size:
                 skipped.append(path.name)
                 continue
             res = self.upload_file(path, target)

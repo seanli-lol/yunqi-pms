@@ -174,29 +174,35 @@ def test_multi_hotel_isolation():
     m_rooms = client.get(f"/api/rooms?hotel_id={mogan['id']}", headers=h).json()
     assert any(x["status"] == "occupied" for x in w_rooms)
     assert all(x["status"] == "vacant_clean" for x in m_rooms)
-    # 员工只能看本店：周琪查询 hotel_id=莫干山 → 被忽略，返回本店数据
+    # 员工只能看本店：周琪显式传未绑定酒店 hotel_id=莫干山 → 403 拒绝（不再静默回落防错写），不传则返回本店
     tok = _login("zhouqi")["token"]
     hh = _headers(tok)
-    w2 = client.get(f"/api/rooms?hotel_id={mogan['id']}", headers=hh).json()
+    r_deny = client.get(f"/api/rooms?hotel_id={mogan['id']}", headers=hh)
+    assert r_deny.status_code == 403
+    w2 = client.get("/api/rooms", headers=hh).json()
     assert any(x["status"] == "occupied" for x in w2)
 
 
 def test_channel_config_and_reports():
     from datetime import date
-    tok = _login("zhouqi")["token"]
-    h = _headers(tok)
-    chs = client.get("/api/channels", headers=h).json()
+    from app.routers.auth import _login_attempts
+    _login_attempts.clear()
+    h_staff = _headers(_login("zhouqi")["token"])
+    h = _headers(_login("wanglin")["token"])  # 渠道写操作限管理员
+    chs = client.get("/api/channels", headers=h_staff).json()
     assert len(chs) == 6
     meituan = next(c for c in chs if c["name"] == "美团")
     assert meituan["color"] == "#F7B500"
+    assert client.patch(f"/api/channels/{meituan['id']}", headers=h_staff,
+                        json={"color": "#FFAA00", "sort_order": 1}).status_code == 403
     r = client.patch(f"/api/channels/{meituan['id']}", headers=h,
                      json={"color": "#FFAA00", "sort_order": 1})
     assert r.status_code == 200
     assert r.json()["color"] == "#FFAA00"
     frm = date.today().isoformat()
-    s = client.get(f"/api/reports/summary?from_date={frm}&to_date={frm}", headers=h).json()
+    s = client.get(f"/api/reports/summary?from_date={frm}&to_date={frm}", headers=h_staff).json()
     assert s["revenue_total"] > 0
-    t = client.get(f"/api/reports/trends?from_date={frm}&to_date={frm}", headers=h).json()
+    t = client.get(f"/api/reports/trends?from_date={frm}&to_date={frm}", headers=h_staff).json()
     assert len(t) == 1
 
 
@@ -1378,8 +1384,9 @@ def test_decimal_amounts():
 
     types = client.get("/api/room-types", headers=tok).json()
 
-    # 房型价格支持小数：新建 288.6 / 钟点 45.5 → 读回一致
-    r = client.post("/api/room-types", headers=tok, json={
+    # 房型价格支持小数：新建 288.6 / 钟点 45.5 → 读回一致（房型配置限管理员）
+    h_adm = _headers(_login("wanglin")["token"])
+    r = client.post("/api/room-types", headers=h_adm, json={
         "name": "小数价房型", "base_price": 288.6, "hourly_price": 45.5})
     assert r.status_code == 200, r.text
     assert r.json()["base_price"] == 288.6 and r.json()["hourly_price"] == 45.5
@@ -1483,7 +1490,7 @@ def test_hourly_price_is_editable():
     from app.routers.auth import _login_attempts
 
     _login_attempts.clear()
-    h = _headers(_login("zhouqi")["token"])
+    h = _headers(_login("wanglin")["token"])  # 房型管理限管理员
     cin = date.today().isoformat()
     cout = (date.today() + timedelta(days=1)).isoformat()
     types = {t["name"]: t for t in client.get("/api/room-types", headers=h).json()}
@@ -1551,7 +1558,7 @@ def test_room_type_hourly_tiers_crud():
     from app.routers.auth import _login_attempts
 
     _login_attempts.clear()
-    h = _headers(_login("zhouqi")["token"])
+    h = _headers(_login("wanglin")["token"])  # 房型管理限管理员
 
     # ① 建房型带 3 档 → 读回一致
     r = client.post("/api/room-types", headers=h, json={
@@ -1608,7 +1615,9 @@ def test_room_type_hourly_tiers_crud():
         "guest_name": "档位客2", "check_in": cin, "check_out": cout,
         "room_id": rid2, "stay_type": "hourly", "hours": 5, "status": "confirmed"})
     assert r.status_code == 200, r.text
-    assert r.json()["rate"] == 125.0  # 未命中 → 最大档(8h ¥200)折合 25/h × 5
+    assert r.json()["rate"] == 25.0  # 未命中 → 最大档(8h ¥200)折合 25/h，5 小时总价 = 5 × 25 = 125
+    folio2 = client.get(f"/api/reservations/{r.json()['id']}/folio", headers=h).json()
+    assert folio2["total_charge"] == 125.0
 
     # ⑤ 档位全删 = 不支持钟点：显式传价也 400（新房间，避开前两单的整日占用）
     r = client.patch(f"/api/room-types/{tid}", headers=h, json={
@@ -1631,11 +1640,16 @@ def test_room_type_hourly_tiers_crud():
     for rr in res_list:
         if rr.get("room_id") in (rid, rid2, rid3) and rr["status"] in ("pending", "confirmed"):
             client.post(f"/api/reservations/{rr['id']}/cancel", headers=h)
-    from app.models import HourlyRate, Room as RoomM
+    from app.models import FolioItem, HourlyRate, Payment, Reservation as ResM, Room as RoomM
     from app.db import SessionLocal
     db = SessionLocal()
     try:
-        # 客房 9901/9902 已有预订历史（cancelled 也算），DELETE /api/rooms 会 400——直接库内清（测试隔离，非业务口径）
+        # 客房 9901/9902 已有预订历史（cancelled 也算），SQLite 开启 FK 后需按外键顺序清理测试记录
+        test_rids = [row[0] for row in db.query(ResM.id).filter(ResM.room_type_id == tid).all()]
+        if test_rids:
+            db.query(FolioItem).filter(FolioItem.reservation_id.in_(test_rids)).delete(synchronize_session=False)
+            db.query(Payment).filter(Payment.reservation_id.in_(test_rids)).delete(synchronize_session=False)
+            db.query(ResM).filter(ResM.id.in_(test_rids)).delete(synchronize_session=False)
         db.query(RoomM).filter(RoomM.id.in_([rid, rid2, rid3])).delete(synchronize_session=False)
         db.commit()
     finally:
@@ -1661,7 +1675,7 @@ def test_chain_merge():
     from app.routers.auth import _login_attempts
 
     _login_attempts.clear()
-    h = _headers(_login("zhouqi")["token"])
+    h = _headers(_login("wanglin")["token"])  # 房型管理限管理员
     d0 = date.today() + timedelta(days=40)          # 远离种子数据，避免撞占房
     iso = lambda n: (d0 + timedelta(days=n)).isoformat()
     types = {t["name"]: t for t in client.get("/api/room-types", headers=h).json()}
@@ -2389,3 +2403,115 @@ def test_ota_order_modify():
     client.post(f"/api/reservations/{tr['id']}/undo-check-in", headers=h)
     for ref in ("920002", "920003", "920004"):
         client.post("/api/ota/orders/cancel", headers=h, json={"channel_id": meituan["id"], "external_ref": ref})
+
+
+def test_security_and_audit_fixes():
+    """安全与代码审查综合回归：提权拦截、跨店建号拦截、RBAC、OTA LIKE 注入、enc1 毒化防护、财务与日志修复。"""
+    from datetime import date, timedelta
+    from app.routers.auth import _login_attempts
+
+    _login_attempts.clear()
+    admin_tok = _login("admin")
+    h_admin = _headers(admin_tok["token"])
+    hotels = client.get("/api/hotels", headers=h_admin).json()
+    west = next(x for x in hotels if "西湖店" in x["name"])
+    mogan = next(x for x in hotels if "莫干山店" in x["name"])
+
+    # 1) C-1: 普通前台尝试调用 PATCH /api/users/{self.id} 提权为 admin 并跨全平台绑店 → 403
+    zhou = _login("zhouqi")
+    h_staff = _headers(zhou["token"])
+    r = client.patch(f"/api/users/{zhou['user']['id']}", headers=h_staff, json={
+        "role": "admin", "hotel_ids": [west["id"], mogan["id"]]})
+    assert r.status_code == 403, r.text
+
+    # 2) C-2: 西湖店 admin 省略 hotel_ids 传跨店 hotel_id 建号 → 400 拒绝；且不可建 platform_admin → 403
+    h_west_adm = _headers(_login("wanglin")["token"])
+    r = client.post("/api/users", headers=h_west_adm, json={
+        "name": "跨店冒充", "username": "cross_admin_try", "password": "password123",
+        "role": "admin", "hotel_id": mogan["id"]})
+    assert r.status_code == 400, r.text
+    r = client.post("/api/users", headers=h_west_adm, json={
+        "name": "越权超管", "username": "fake_super", "password": "password123",
+        "role": "platform_admin", "hotel_id": west["id"]})
+    assert r.status_code in (403, 422), r.text
+
+    # 3) H-1: housekeeper 最小权限校验（不可读客户 PII / 预订 / 报表 / OTA / 改房号，但可切空净/空脏）
+    r = client.post("/api/users", headers=h_west_adm, json={
+        "name": "保洁测试", "username": "hk_audit_1", "password": "password123",
+        "role": "housekeeper", "hotel_ids": [west["id"]]})
+    assert r.status_code == 200, r.text
+    _login_attempts.clear()
+    hk_login = client.post("/api/auth/login", json={"username": "hk_audit_1", "password": "password123"}).json()
+    h_hk = _headers(hk_login["token"])
+    assert client.get("/api/guests", headers=h_hk).status_code == 403
+    assert client.get("/api/reservations", headers=h_hk).status_code == 403
+    assert client.get("/api/reports/summary", headers=h_hk).status_code == 403
+    assert client.get("/api/ota/alerts", headers=h_hk).status_code == 403
+    assert client.get("/api/users", headers=h_hk).status_code == 403
+    rooms = client.get("/api/rooms", headers=h_hk).json()
+    clean_room = next(x for x in rooms if x["status"] == "vacant_clean")
+    assert client.patch(f"/api/rooms/{clean_room['id']}", headers=h_hk, json={"status": "vacant_dirty"}).status_code == 200
+    assert client.patch(f"/api/rooms/{clean_room['id']}", headers=h_hk, json={"status": "vacant_clean"}).status_code == 200
+    assert client.patch(f"/api/rooms/{clean_room['id']}", headers=h_hk, json={"room_number": "HACK"}).status_code == 403
+
+    # 4) C-3: OTA SQL LIKE 通配符注入拦截
+    chs = client.get("/api/channels", headers=h_staff).json()
+    meituan = next(c for c in chs if c["name"] == "美团")
+    for bad_ref in ("%", "order_1", "abc\\def"):
+        r = client.post("/api/ota/orders/cancel", headers=h_staff,
+                        json={"channel_id": meituan["id"], "external_ref": bad_ref})
+        assert r.status_code == 400, f"expected 400 for {bad_ref}, got {r.status_code}"
+
+    # 5) H-3: enc1: 前缀输入毒化防护（写入后全店客户列表正常 200 且解密还原原文）
+    r = client.post("/api/guests", headers=h_staff, json={
+        "name": "前缀测试客", "phone": "13900098877", "id_number": "enc1:not-valid-base64"})
+    assert r.status_code == 200, r.text
+    glist = client.get("/api/guests?q=前缀测试客", headers=h_staff)
+    assert glist.status_code == 200 and glist.json()[0]["id_number"] == "enc1:not-valid-base64"
+
+    # 6) 财务 & 状态机 & 审计日志修复：
+    #    - 负数加费被拒 400；取消单收款被拒 400；取消单房费不计入报表营收
+    #    - 退房随单结清后日志记「结清」而非「未结清」；延住后仅改备注不摧毁分段房费
+    today = date.today()
+    cin = today.isoformat()
+    cout = (today + timedelta(days=1)).isoformat()
+    r_c = client.post("/api/reservations", headers=h_staff, json={
+        "guest_name": "取消报表测试客", "guest_phone": "13900098866",
+        "check_in": cin, "check_out": cout, "room_id": clean_room["id"], "rate": 999.0, "status": "confirmed"})
+    assert r_c.status_code == 200, r_c.text
+    cid = r_c.json()["id"]
+    assert client.post(f"/api/reservations/{cid}/folio-items", headers=h_staff,
+                       json={"category": "other", "description": "负费绕过", "amount": -500}).status_code == 400
+    assert client.post(f"/api/reservations/{cid}/cancel", headers=h_staff).status_code == 200
+    assert client.post(f"/api/reservations/{cid}/payments", headers=h_staff,
+                       json={"method": "cash", "amount": 100}).status_code == 400
+    rev_before = client.get(f"/api/reports/summary?from_date={cin}&to_date={cin}", headers=h_staff).json()["revenue_room"]
+
+    # 创建正常单入住 → 延住高价 1 晚 → 只改备注（保留分段价） → 随退房一次结清（日志记结清）
+    r_ok = client.post("/api/reservations", headers=h_staff, json={
+        "guest_name": "财务测试客", "guest_phone": "13900098855",
+        "check_in": cin, "check_out": cout, "room_id": clean_room["id"], "rate": 200.0, "status": "confirmed"})
+    assert r_ok.status_code == 200, r_ok.text
+    oid = r_ok.json()["id"]
+    assert client.post(f"/api/reservations/{oid}/check-in", headers=h_staff,
+                       json={"room_id": clean_room["id"]}).status_code == 200
+    assert client.post(f"/api/reservations/{oid}/extend", headers=h_staff,
+                       json={"nights": 1, "rate": 350.0}).status_code == 200
+    # 此时总房费 = 200 + 350 = 550；仅修改备注同时传入原 nights=2，绝不能把分段价压成 2×200=400
+    r_ed = client.patch(f"/api/reservations/{oid}/registration", headers=h_staff,
+                        json={"nights": 2, "notes": "仅改备注不改房费"})
+    assert r_ed.status_code == 200 and r_ed.json()["room_charge_total"] == 550.0
+    # 随退房一次性付清 550，审计日志必须写「结清」而非「未结清」
+    r_out = client.post(f"/api/reservations/{oid}/check-out", headers=h_staff,
+                        json={"force": False, "payments": [{"method": "cash", "amount": 550.0}]})
+    assert r_out.status_code == 200, r_out.text
+    logs = client.get(f"/api/reservations/{oid}/logs", headers=h_staff).json()
+    co_log = next(x for x in logs if x["action"] == "check_out")
+    assert "结清" in co_log["summary"] and "未结清" not in co_log["summary"]
+    rev_after = client.get(f"/api/reports/summary?from_date={cin}&to_date={cin}", headers=h_staff).json()["revenue_room"]
+    assert round(rev_after - rev_before, 2) == 550.0
+
+    # 7) M-1: 登出后旧 JWT 立即 401 失效（token_version 递增生效）
+    r_logout = client.post("/api/auth/logout", json={"refresh_token": hk_login["refresh_token"]})
+    assert r_logout.status_code == 200
+    assert client.get("/api/auth/me", headers=h_hk).status_code == 401

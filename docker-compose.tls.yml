@@ -19,16 +19,22 @@ services:
     ports:
       - "${PMS_PORT:-8081}:${PMS_PORT:-8081}"
     environment:
-      PMS_DOMAIN: ${PMS_DOMAIN}
+      PMS_DOMAIN: ${PMS_DOMAIN:?请在 .env 配置 PMS_DOMAIN}
       PMS_PORT: ${PMS_PORT:-8081}
-      CF_API_TOKEN: ${CF_API_TOKEN}
+      CF_API_TOKEN: ${CF_API_TOKEN:?请在 .env 配置 CF_API_TOKEN}
       TZ: Asia/Shanghai
     volumes:
       - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy-data:/data
       - caddy-config:/config
     depends_on:
-      - frontend
+      frontend:
+        condition: service_healthy
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
 
 volumes:
   caddy-data:

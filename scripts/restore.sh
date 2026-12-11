@@ -40,27 +40,50 @@ if [ "$ASSUME_YES" != "--yes" ]; then
   [ "$ans" = "yes" ] || { echo "已取消"; exit 1; }
 fi
 
-restore_backend() {
-  log "启动 backend…"
-  docker compose -f "$COMPOSE_FILE" start "$BACKEND_SERVICE" >/dev/null 2>&1 || true
+restore_backend_if_ok() {
+  if [ "${RESTORE_OK:-0}" -eq 1 ]; then
+    log "恢复成功，启动 backend…"
+    docker compose -f "$COMPOSE_FILE" start "$BACKEND_SERVICE" >/dev/null 2>&1 || true
+  else
+    log "WARN: 恢复未成功完成，已保持 backend 停止状态防止在线读写损坏数据库，请人工排查后再手动启动"
+  fi
 }
 
+umask 077
+RESTORE_OK=0
+
 log "停止 backend（避免恢复期间读写冲突）"
-docker compose -f "$COMPOSE_FILE" stop "$BACKEND_SERVICE" >/dev/null 2>&1 || true
-
-# 无论导入成败，都要把 backend 起回来
-trap 'restore_backend' EXIT
-
-log "导入中…"
-if ! gzip -dc "$DUMP_FILE" | docker compose -f "$COMPOSE_FILE" exec -T "$MYSQL_SERVICE" \
-      sh -c 'exec mysql -uroot -p"$MYSQL_ROOT_PASSWORD" "$MYSQL_DATABASE"'; then
-  log "ERROR: 导入失败 —— 数据库可能处于部分恢复状态，请人工检查"
+if ! docker compose -f "$COMPOSE_FILE" stop "$BACKEND_SERVICE"; then
+  log "ERROR: 停止 backend 失败，已中止恢复"
   exit 1
 fi
 
+# 仅恢复成功后自动拉起 backend；失败保持停服保护现场
+trap 'restore_backend_if_ok' EXIT
+
+# 恢复前先落一份应急快照，便于选错文件或中途中断时一键回滚
+PRE_SNAP="$(dirname "$DUMP_FILE")/pre-restore-$(date +%Y%m%d-%H%M%S).sql.gz"
+log "恢复前自动备份当前库 → $PRE_SNAP"
+if docker compose -f "$COMPOSE_FILE" exec -T "$MYSQL_SERVICE" \
+      sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysqldump -uroot --single-transaction --quick --routines --triggers --default-character-set=utf8mb4 "$MYSQL_DATABASE"' \
+      | gzip -9 > "$PRE_SNAP"; then
+  log "应急快照已保存：$PRE_SNAP"
+else
+  rm -f "$PRE_SNAP"
+  log "WARN: 恢复前快照失败（库可能为空或已损坏），继续执行恢复"
+fi
+
+log "导入中…"
+if ! gzip -dc "$DUMP_FILE" | docker compose -f "$COMPOSE_FILE" exec -T "$MYSQL_SERVICE" \
+      sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql -uroot "$MYSQL_DATABASE"'; then
+  log "ERROR: 导入失败 —— 数据库可能处于部分恢复状态，请人工检查（应急快照：$PRE_SNAP）"
+  exit 1
+fi
+
+RESTORE_OK=1
 log "导入完成，核对数据…"
 docker compose -f "$COMPOSE_FILE" exec -T "$MYSQL_SERVICE" \
-  sh -c 'exec mysql -uroot -p"$MYSQL_ROOT_PASSWORD" "$MYSQL_DATABASE" -e "
+  sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql -uroot "$MYSQL_DATABASE" -e "
     SELECT (SELECT COUNT(*) FROM hotels) AS hotels,
            (SELECT COUNT(*) FROM rooms) AS rooms,
            (SELECT COUNT(*) FROM reservations) AS reservations,

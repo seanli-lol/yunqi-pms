@@ -6,14 +6,16 @@ payments.method 存稳定 code：默认项 cash/wechat/alipay/card 与存量数�
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.db import get_db
-from app.deps import can_access_hotel, get_current_user, log_op, resolve_hotel_id
+from app.deps import can_access_hotel, get_current_user, log_op, require_roles, resolve_hotel_id
 from app.models import Payment, PayMethod, User
 from app.schemas import PayMethodBody, PayMethodOut, PayMethodPatch
 
 router = APIRouter(prefix="/api/payment-methods", tags=["payment-methods"])
+_ADMIN_ROLES = ("platform_admin", "admin")
 
 # 默认收款方式：(code, 名称, 说明)——code 与存量 payments.method 的历史取值对齐
 DEFAULT_METHODS = [
@@ -69,10 +71,14 @@ def list_pay_methods(
 @router.post("", response_model=PayMethodOut)
 def create_pay_method(body: PayMethodBody, hotel_id: int | None = None,
                       user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    require_roles(user, _ADMIN_ROLES, "仅管理员可管理收款方式")
     hid = resolve_hotel_id(db, user, hotel_id)
-    name = body.name.strip()
-    if not name:
-        raise HTTPException(400, "请输入收款方式名称")
+    name = (body.name or "").strip()
+    if not name or len(name) > 40:
+        raise HTTPException(400, "收款方式名称需为 1–40 个字符")
+    remark = (body.remark or "").strip()
+    if len(remark) > 120:
+        raise HTTPException(400, "收款方式说明最多 120 字")
     dup = db.query(PayMethod).filter(PayMethod.hotel_id == hid, PayMethod.name == name).first()
     if dup:
         raise HTTPException(400, f"收款方式「{name}」已存在")
@@ -80,11 +86,15 @@ def create_pay_method(body: PayMethodBody, hotel_id: int | None = None,
     if sort is None:
         sort = db.query(PayMethod).filter(PayMethod.hotel_id == hid).count() + 1
     m = PayMethod(hotel_id=hid, code=f"pm_{uuid.uuid4().hex[:8]}", name=name,
-                  remark=body.remark.strip(), sort_order=sort)
+                  remark=remark, sort_order=sort)
     db.add(m)
-    db.flush()
-    log_op(db, hid, user, "paymethod_create", "payment_method", m.id, f"新增收款方式「{m.name}」")
-    db.commit()
+    try:
+        db.flush()
+        log_op(db, hid, user, "paymethod_create", "payment_method", m.id, f"新增收款方式「{m.name}」")
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(400, f"收款方式「{name}」已存在")
     return PayMethodOut(id=m.id, code=m.code, name=m.name, remark=m.remark,
                         sort_order=m.sort_order, is_active=m.is_active)
 
@@ -92,20 +102,24 @@ def create_pay_method(body: PayMethodBody, hotel_id: int | None = None,
 @router.patch("/{method_id}", response_model=PayMethodOut)
 def patch_pay_method(method_id: int, body: PayMethodPatch,
                      user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    require_roles(user, _ADMIN_ROLES, "仅管理员可管理收款方式")
     m = db.get(PayMethod, method_id)
     if not m or (not can_access_hotel(db, user, m.hotel_id)):
         raise HTTPException(404, "收款方式不存在")
     if body.name is not None:
         name = body.name.strip()
-        if not name:
-            raise HTTPException(400, "请输入收款方式名称")
+        if not name or len(name) > 40:
+            raise HTTPException(400, "收款方式名称需为 1–40 个字符")
         dup = db.query(PayMethod).filter(
             PayMethod.hotel_id == m.hotel_id, PayMethod.name == name, PayMethod.id != m.id).first()
         if dup:
             raise HTTPException(400, f"收款方式「{name}」已存在")
         m.name = name
     if body.remark is not None:
-        m.remark = body.remark.strip()
+        remark = body.remark.strip()
+        if len(remark) > 120:
+            raise HTTPException(400, "收款方式说明最多 120 字")
+        m.remark = remark
     if body.sort_order is not None:
         m.sort_order = body.sort_order
     if body.is_active is not None:
@@ -120,6 +134,7 @@ def patch_pay_method(method_id: int, body: PayMethodPatch,
 @router.delete("/{method_id}")
 def delete_pay_method(method_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """有收款记录的方式不可物理删除：改为停用"""
+    require_roles(user, _ADMIN_ROLES, "仅管理员可管理收款方式")
     m = db.get(PayMethod, method_id)
     if not m or (not can_access_hotel(db, user, m.hotel_id)):
         raise HTTPException(404, "收款方式不存在")
@@ -134,7 +149,16 @@ def delete_pay_method(method_id: int, user: User = Depends(get_current_user), db
                f"停用收款方式「{m.name}」（有 {used} 笔收款记录）")
         db.commit()
         return {"ok": True, "disabled": True}
-    log_op(db, m.hotel_id, user, "paymethod_delete", "payment_method", m.id, f"删除收款方式「{m.name}」")
-    db.delete(m)
-    db.commit()
+    try:
+        log_op(db, m.hotel_id, user, "paymethod_delete", "payment_method", m.id, f"删除收款方式「{m.name}」")
+        db.delete(m)
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        m = db.get(PayMethod, method_id)
+        if m:
+            m.is_active = False
+            log_op(db, m.hotel_id, user, "paymethod_disable", "payment_method", m.id, f"停用收款方式「{m.name}」（已有引用）")
+            db.commit()
+        return {"ok": True, "disabled": True}
     return {"ok": True}

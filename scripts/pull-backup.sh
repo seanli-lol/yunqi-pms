@@ -16,15 +16,20 @@
 #   KEEP_DAYS   本地保留天数（默认 30 天，比服务器 14 天更久——异地留底要长一些）
 #   SSH_KEY / SSH_PORT / SSH_USER / SSH_HOST / REMOTE_DIR  连接参数
 set -euo pipefail
+umask 077
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 
-# 如存在本机私有配置（已加入 .gitignore），按需补齐未显式传入的变量
+# 如存在本机私有配置（已加入 .gitignore），仅加载白名单键（防止覆盖 PATH/LD_PRELOAD 等敏感环境变量）
 if [ -f "$SCRIPT_DIR/.pull-backup.env" ]; then
-  while IFS='=' read -r k v; do
-    [[ -z "$k" || "$k" == \#* ]] && continue
+  while IFS='=' read -r k v || [ -n "${k:-}" ]; do
+    [[ -z "${k:-}" || "$k" == \#* ]] && continue
     k="$(printf '%s' "$k" | tr -d '[:space:]')"
+    case "$k" in
+      SSH_KEY|SSH_PORT|SSH_USER|SSH_HOST|REMOTE_DIR|PULL_DEST|KEEP_DAYS) ;;
+      *) continue ;;
+    esac
     v="${v%$'\r'}"
     v="${v#\"}" ; v="${v%\"}"
     v="${v#\'}" ; v="${v%\'}"
@@ -44,21 +49,23 @@ log() { printf '[%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*"; }
 die() { log "ERROR: $*"; exit 1; }
 
 [ -n "$SSH_HOST" ] && [ "$SSH_HOST" != "YOUR_SERVER_IP" ] || die "未配置 SSH_HOST，请创建 scripts/.pull-backup.env 或通过环境变量传入"
+[[ "$SSH_PORT" =~ ^[0-9]+$ ]] || die "SSH_PORT 必须为纯数字：$SSH_PORT"
 
-mkdir -p "$PULL_DEST"
+mkdir -m 700 -p "$PULL_DEST"
 
 # 1) 连通性预检：服务器不可达时快速失败，不留半截状态
-if ! ssh -i "$SSH_KEY" -p "$SSH_PORT" -o BatchMode=yes -o ConnectTimeout=20 \
+if ! ssh -i "$SSH_KEY" -p "$SSH_PORT" -o BatchMode=yes -o ConnectTimeout=20 -o StrictHostKeyChecking=accept-new \
       "$SSH_USER@$SSH_HOST" true 2>/dev/null; then
   die "无法连接服务器 $SSH_HOST:$SSH_PORT（网络中断或密钥失效）"
 fi
 
-# 2) 单向拉取：--ignore-existing 只下载本地没有的（备份文件一次生成永不改，
-#    不需要覆盖）；--partial 支持断点续传，大库中断了下次接着传。
+# 2) 单向拉取：安全转义 SSH_KEY 防参数拆分注入
 log "从 $SSH_HOST:$REMOTE_DIR 拉取 → $PULL_DEST"
 RSYNC_LOG="$(mktemp)"
+printf -v ESC_SSH_KEY '%q' "$SSH_KEY"
+RSYNC_RSH="ssh -i $ESC_SSH_KEY -p $SSH_PORT -o BatchMode=yes -o ConnectTimeout=20 -o StrictHostKeyChecking=accept-new"
 if ! rsync -az --ignore-existing --partial --stats \
-      -e "ssh -i $SSH_KEY -p $SSH_PORT -o BatchMode=yes -o ConnectTimeout=20" \
+      -e "$RSYNC_RSH" \
       "$SSH_USER@$SSH_HOST:$REMOTE_DIR/" "$PULL_DEST/" >"$RSYNC_LOG" 2>&1; then
   cat "$RSYNC_LOG"
   rm -f "$RSYNC_LOG"

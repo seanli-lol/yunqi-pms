@@ -61,6 +61,8 @@ export function CaptchaModal({ open, onClose, onVerified }: Props) {
   } | null>(null)
   const timerRef = useRef<number>(0)
   const reqIdRef = useRef(0)
+  const onVerifiedRef = useRef(onVerified)
+  onVerifiedRef.current = onVerified
 
   const clearTimers = () => {
     window.clearTimeout(timerRef.current)
@@ -83,7 +85,7 @@ export function CaptchaModal({ open, onClose, onVerified }: Props) {
       const r = await api.get('/api/auth/captcha', { skipHotel: true })
       if (rid !== reqIdRef.current) return
       if (!r?.enabled) {
-        onVerified('')
+        onVerifiedRef.current('')
         return
       }
       setQ({

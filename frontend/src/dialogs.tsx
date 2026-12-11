@@ -309,9 +309,7 @@ export function EditBookingDialog({ res, channels, busy, onClose, onConfirm }: {
     endLabel: '离店日期',
   })
 
-  useEffect(() => {
-    if (!open) datePicker.close()
-  }, [open, datePicker.close])
+  useEffect(() => () => datePicker.close(), [datePicker.close])
 
   const submit = () => {
     if (!name.trim()) return

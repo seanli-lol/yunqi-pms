@@ -1,14 +1,24 @@
 """Pydantic 请求/响应模型"""
+import math
 from datetime import date, datetime
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Annotated, Literal
 
 from pydantic import AfterValidator, BaseModel, Field
 
+_MAX_MONEY = 999_999_999.99
+
 
 def _to_money(v: float) -> float:
-    """入参金额规整到分（四舍五入 half-up）：容忍浮点尾差，超过两位小数的入参按分落账。"""
-    return float(Decimal(str(v)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+    """入参金额规整到分（四舍五入 half-up）：禁止 NaN/Inf/越界，超过两位小数的入参按分落账。"""
+    if not math.isfinite(v):
+        raise ValueError("金额必须是有效数值")
+    if abs(v) > _MAX_MONEY:
+        raise ValueError("金额超出允许范围")
+    try:
+        return float(Decimal(str(v)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+    except InvalidOperation as exc:
+        raise ValueError("金额格式无效") from exc
 
 
 # 金额入参类型：float 基型（旧前端传 int 自动兼容）+ 规整到分

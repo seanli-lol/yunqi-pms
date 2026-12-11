@@ -315,8 +315,9 @@ function DesktopRooms() {
     qc.invalidateQueries({ queryKey: ['board'] })
     qc.invalidateQueries({ queryKey: ['rooms'] })
     qc.invalidateQueries({ queryKey: ['dashboard'] })
+    qc.invalidateQueries({ queryKey: ['reservations'] })
+    qc.invalidateQueries({ queryKey: ['hourly-overtime'] })
     // 详情与账目一并失效：入住/退房/延住后重新点开方块必须看到最新状态
-    // （曾只失效 board，入住后 15s 内再点方块仍显示「已确认 + 办理入住」，被当成「当天不能退房」）
     qc.invalidateQueries({ queryKey: ['reservation'] })
     qc.invalidateQueries({ queryKey: ['folio'] })
   }
@@ -488,6 +489,7 @@ function DesktopRooms() {
     const onUp = (ev: PointerEvent) => {
       document.removeEventListener('pointermove', onMove)
       document.removeEventListener('pointerup', onUp)
+      document.removeEventListener('pointercancel', onCancel)
       ghost?.remove()
       el.style.opacity = ''
       setDragOverRoom(null)
@@ -528,15 +530,27 @@ function DesktopRooms() {
       if (targetRoom.id === room.id && col === block.col_start) return
 
       const newIn = (board.data?.day_list[col] ?? {}).date!
-      const newOut = addDaysIso(newIn, block.nights)
+      // 必须使用真实住期 stayNights(block)，不能用窗口裁剪后的 block.nights，防止跨边界长住单被截断
+      const realNights = stayNights(block)
+      const newOut = addDaysIso(newIn, realNights)
       moveMut.mutate({
         id: block.id,
         body: { room_id: targetRoom.id, check_in: newIn, check_out: newOut },
-        label: `${block.guest_name}：${room.number} → ${targetRoom.number}，${md(newIn)} 起 ${block.nights} 晚`,
+        label: `${block.guest_name}：${room.number} → ${targetRoom.number}，${md(newIn)} 起 ${realNights} 晚`,
       })
+    }
+    const onCancel = () => {
+      document.removeEventListener('pointermove', onMove)
+      document.removeEventListener('pointerup', onUp)
+      document.removeEventListener('pointercancel', onCancel)
+      ghost?.remove()
+      el.style.opacity = ''
+      setDragOverRoom(null)
+      dragRef.current = null
     }
     document.addEventListener('pointermove', onMove)
     document.addEventListener('pointerup', onUp)
+    document.addEventListener('pointercancel', onCancel)
   }
 
   const moveMut = useMutation({
@@ -606,6 +620,7 @@ function DesktopRooms() {
     const onUp = (ev: PointerEvent) => {
       document.removeEventListener('pointermove', onMove)
       document.removeEventListener('pointerup', onUp)
+      document.removeEventListener('pointercancel', onCancel)
       setCalSel(null)
       if (!active) return   // 纯点击：交给 onClick 按 1 晚开单
       // 拖选后浏览器会补发 click，复用拖动门闩吞掉
@@ -621,8 +636,15 @@ function DesktopRooms() {
       setDetailRes(null)
       addBookingLine(toRoom(room), date, nights)
     }
+    const onCancel = () => {
+      document.removeEventListener('pointermove', onMove)
+      document.removeEventListener('pointerup', onUp)
+      document.removeEventListener('pointercancel', onCancel)
+      setCalSel(null)
+    }
     document.addEventListener('pointermove', onMove)
     document.addEventListener('pointerup', onUp)
+    document.addEventListener('pointercancel', onCancel)
   }
 
   /* ---------- 多房预订行管理 ---------- */
@@ -962,7 +984,7 @@ function DesktopRooms() {
           <div className="cal-row cal-head">
             <div className="cal-corner" ref={headCornerRef}>
               <span className="t">{md(bd.start)} – {md(bd.day_list[bd.day_list.length - 1].date)}</span>
-              <span className="d">14 天 · 今天 {md(todayIso())} 周{bd.day_list[bd.day_list.length - 1].weekday}</span>
+              <span className="d">14 天 · 今天 {md(todayIso())} 周{['日', '一', '二', '三', '四', '五', '六'][new Date().getDay()]}</span>
             </div>
             {bd.day_list.map(d => (
               <div key={d.date} className={`cal-h${d.is_today ? ' today' : ''}${['五', '六'].includes(d.weekday) ? ' wknd' : ''}`}>
@@ -1243,7 +1265,7 @@ function DesktopRooms() {
         channels={channelList}
         busy={bookMut.isPending}
         onClose={() => setBooking(null)}
-        onChangeLines={(lines) => setBooking({ lines })}
+        onChangeLines={(lines) => setBooking(lines.length ? { lines } : null)}
         onSubmit={(p) => bookMut.mutate(p)}
       />
 
@@ -1567,9 +1589,11 @@ function DesktopRooms() {
         <ConfirmDialog open onClose={() => setForceOut(null)}
           title="强制退房" confirmText="强制退房"
           onConfirm={() => {
+            const targetId = forceOut.id
             setForceOut(null)
-            api.post(`/api/reservations/${forceOut.id}/check-out`, { force: true })
+            api.post(`/api/reservations/${targetId}/check-out`, { force: true })
               .then(() => { toast('已强制退房（未结清转挂账）'); setDetailRes(null); invalidate() })
+              .catch((e: any) => toast(e?.message ?? '强制退房失败'))
           }}>
           <p className="confirm-msg">存在未结清账款 {fmtMoney(forceOut.bal)}，确定强制退房吗？</p>
           <div className="danger-note">强制退房后未结清金额转挂账（订单保持欠款状态），可稍后补收；退房后房态转空脏。</div>
@@ -1585,7 +1609,7 @@ function DesktopRooms() {
           <p className="confirm-msg">确定把这 {chainMerge.parts.length} 笔单晚并成一笔订单吗？</p>
           <div className="info-row">
             <span>住期</span>
-            <span>{md(chainMerge.parts[0].check_in)} – {md(chainMerge.parts[chainMerge.parts.length - 1].check_out)} · 共 {chainMerge.parts.length} 晚</span>
+            <span>{md(chainMerge.parts[0].check_in)} – {md(chainMerge.parts[chainMerge.parts.length - 1].check_out)} · 共 {chainMerge.parts.reduce((s, p) => s + stayNights(p), 0)} 晚</span>
           </div>
           <div className="info-row">
             <span>保留订单</span>

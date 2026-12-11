@@ -417,3 +417,20 @@ def test_cli_end_to_end_with_env_file(mock_webdav, tmp_path: Path, monkeypatch: 
 
     assert state.files["/dav/yunqi-pms-backups/pms-20261207-030001.sql.gz"] == b"gzip-cli-data"
     assert state.files["/dav/yunqi-pms-backups/pms-20261207-030001.summary.txt"] == b"tables: 10\n"
+
+
+def test_security_guards_https_and_path_traversal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    for key in list(os.environ):
+        if key.startswith("WEBDAV_"):
+            monkeypatch.delenv(key, raising=False)
+    # 拒绝公网明文 http://
+    env_http = tmp_path / ".http.env"
+    env_http.write_text(
+        "WEBDAV_URL=http://dav.jianguoyun.com/dav/\nWEBDAV_USERNAME=u\nWEBDAV_PASSWORD=p\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(webdav.WebDAVConfigError, match="https://"):
+        webdav.WebDAVConfig.from_env(env_http)
+    # 拒绝路径遍历段 ..
+    with pytest.raises(webdav.WebDAVConfigError, match="相对路径"):
+        webdav.normalize_remote_dir("/yunqi/../escape")

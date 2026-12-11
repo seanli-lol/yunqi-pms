@@ -2,11 +2,13 @@
 from datetime import date, datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy import func as sa_func
 from sqlalchemy.orm import Session
 
 from app.db import get_db
 from app.deps import (balance_of, blocking_ids, can_access_hotel, fmt_money, folio_totals, free_rooms,
-                      get_current_user, log_op, money, resolve_hotel_id)
+                      get_current_user, lock_reservation, lock_rooms_for_write, log_op, money,
+                      require_roles, resolve_hotel_id)
 from app.models import (Channel, FolioItem, Guest, HourlyRate, OperationLog,
                         Payment, Reservation, Room, RoomType, User)
 from app.schemas import (CheckInBody, CheckOutBody, ExtendBody, FolioItemBody,
@@ -16,6 +18,15 @@ from app.routers.payment_methods import assert_method_usable, pay_method_label
 from app.security import decrypt_field, encrypt_field
 
 router = APIRouter(prefix="/api/reservations", tags=["reservations"])
+_FRONT_ROLES = ("platform_admin", "admin", "receptionist")
+_MAX_STAY_NIGHTS = 365
+
+
+def _parse_iso_date(raw: str, label: str = "日期") -> date:
+    try:
+        return date.fromisoformat(raw)
+    except ValueError:
+        raise HTTPException(400, f"{label}格式应为 YYYY-MM-DD")
 
 
 def _hourly_rate_for(db: Session, rt: RoomType, hours: int) -> float:
@@ -26,7 +37,7 @@ def _hourly_rate_for(db: Session, rt: RoomType, hours: int) -> float:
         return money(exact.price / exact.hours)
     if tiers:
         ref = tiers[-1]
-        return money(ref.price / ref.hours * hours)
+        return money(ref.price / ref.hours)
     return 0
 
 
@@ -209,6 +220,7 @@ def join_chain_target(db: Session, *, hotel_id: int, guest_id: int,
                   .filter(Reservation.hotel_id == hotel_id,
                           Reservation.guest_id == guest_id,
                           Reservation.stay_type == "normal",
+                          Reservation.external_ref.is_(None),
                           Reservation.status.in_(["pending", "confirmed", "checked_in"]))
                   .all())
     best = None
@@ -271,6 +283,83 @@ def absorb_into_chain(db: Session, target: Reservation, body: ReservationBody,
     return target
 
 
+def _res_out_batch(db: Session, rows: list[Reservation]) -> list[ReservationOut]:
+    """批量序列化预订列表：将每条 10 次 SQL 的 N+1 压缩为常数次批量查询。"""
+    if not rows:
+        return []
+    res_ids = [r.id for r in rows]
+    guest_ids = {r.guest_id for r in rows}
+    type_ids = {r.room_type_id for r in rows}
+    room_ids = {r.room_id for r in rows if r.room_id}
+    ch_ids = {r.channel_id for r in rows if r.channel_id}
+    user_ids = {r.created_by for r in rows if r.created_by}
+
+    guests = {g.id: g for g in db.query(Guest).filter(Guest.id.in_(guest_ids)).all()} if guest_ids else {}
+    types = {t.id: t for t in db.query(RoomType).filter(RoomType.id.in_(type_ids)).all()} if type_ids else {}
+    rooms = {rm.id: rm for rm in db.query(Room).filter(Room.id.in_(room_ids)).all()} if room_ids else {}
+    channels = {c.id: c for c in db.query(Channel).filter(Channel.id.in_(ch_ids)).all()} if ch_ids else {}
+    users = {u.id: u for u in db.query(User).filter(User.id.in_(user_ids)).all()} if user_ids else {}
+
+    all_charges = dict(
+        db.query(FolioItem.reservation_id, sa_func.sum(FolioItem.amount))
+        .filter(FolioItem.reservation_id.in_(res_ids))
+        .group_by(FolioItem.reservation_id).all()
+    )
+    room_charges = dict(
+        db.query(FolioItem.reservation_id, sa_func.sum(FolioItem.amount))
+        .filter(FolioItem.reservation_id.in_(res_ids), FolioItem.category == "room_charge")
+        .group_by(FolioItem.reservation_id).all()
+    )
+    all_pays = dict(
+        db.query(Payment.reservation_id, sa_func.sum(Payment.amount))
+        .filter(Payment.reservation_id.in_(res_ids))
+        .group_by(Payment.reservation_id).all()
+    )
+
+    out: list[ReservationOut] = []
+    for r in rows:
+        g = guests.get(r.guest_id)
+        rt = types.get(r.room_type_id)
+        rm = rooms.get(r.room_id) if r.room_id else None
+        ch = channels.get(r.channel_id) if r.channel_id else None
+        creator = users.get(r.created_by) if r.created_by else None
+        items_total = money(all_charges.get(r.id) or 0)
+        paid_total = money(all_pays.get(r.id) or 0)
+        rc_total = money(room_charges.get(r.id) or 0)
+        bal = max(0.0, money(items_total - paid_total))
+        out.append(ReservationOut(
+            id=r.id, code=r.code,
+            guest_id=r.guest_id,
+            guest_name=g.name if g else "",
+            guest_phone=g.phone if g else "",
+            vip_level=g.vip_level if g else "",
+            room_type_id=r.room_type_id,
+            room_type_name=rt.name if rt else "",
+            room_id=r.room_id,
+            room_number=rm.room_number if rm else None,
+            room_status=rm.status if rm else None,
+            check_in=r.check_in, check_out=r.check_out,
+            actual_check_out=r.actual_check_out,
+            nights=(r.check_out - r.check_in).days,
+            status=r.status,
+            channel_id=r.channel_id,
+            channel_name=ch.name if ch else None,
+            channel_color=ch.color if ch else None,
+            rate=r.rate,
+            stay_type=r.stay_type,
+            hours=r.hours,
+            notes=r.notes,
+            balance_due=bal,
+            paid_total=paid_total,
+            room_charge_total=rc_total,
+            merged=False,
+            external_ref=r.external_ref,
+            operator_name=creator.name if creator else None,
+            created_at=r.created_at,
+        ))
+    return out
+
+
 # ---------- 列表 ----------
 @router.get("")
 def list_reservations(
@@ -283,19 +372,20 @@ def list_reservations(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    require_roles(user, _FRONT_ROLES, "无权限查看预订列表")
     hid = resolve_hotel_id(db, user, hotel_id)
     qy = db.query(Reservation).filter(Reservation.hotel_id == hid)
     if date_str:
-        d = date.fromisoformat(date_str)
+        d = _parse_iso_date(date_str, "抵店日期")
         qy = qy.filter(Reservation.check_in == d)
     if from_date:
-        qy = qy.filter(Reservation.check_out > date.fromisoformat(from_date))
+        qy = qy.filter(Reservation.check_out > _parse_iso_date(from_date, "开始日期"))
     if to_date:
-        qy = qy.filter(Reservation.check_in < date.fromisoformat(to_date))
+        qy = qy.filter(Reservation.check_in < _parse_iso_date(to_date, "结束日期"))
     if status and status != "all":
         qy = qy.filter(Reservation.status == status)
     qy = qy.order_by(Reservation.check_in.desc(), Reservation.id.desc())
-    out = [res_out(db, r) for r in qy.all()]
+    out = _res_out_batch(db, qy.all())
     if q:
         qkw = q.strip().lower()
         out = [x for x in out if qkw in x.guest_name.lower()
@@ -309,6 +399,7 @@ def list_reservations(
 @router.post("")
 def create_reservation(body: ReservationBody, hotel_id: int | None = None,
                        user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    require_roles(user, _FRONT_ROLES, "无权限创建预订")
     hid = resolve_hotel_id(db, user, hotel_id)
     if body.check_out <= body.check_in:
         raise HTTPException(400, "离店日期必须晚于入住日期")
@@ -328,32 +419,31 @@ def create_reservation(body: ReservationBody, hotel_id: int | None = None,
             raise HTTPException(400, "仅钟点房可指定入住时长")
         check_in, check_out = body.check_in, body.check_out
         nights = (check_out - check_in).days
+        if nights > _MAX_STAY_NIGHTS:
+            raise HTTPException(400, f"单次入住晚数不能超过 {_MAX_STAY_NIGHTS} 晚")
         hours = 0
 
     room = None
     rt = None
     if body.room_id:
-        # 直接预订：锁定房号
+        lock_rooms_for_write(db, hid, room_id=body.room_id)
         room = db.get(Room, body.room_id)
         if not room or room.hotel_id != hid:
             raise HTTPException(400, "客房不存在")
         if room.status == "maintenance":
             raise HTTPException(400, f"{room.room_number} 维修中，不可预订")
-        # 冲突校验必须留在并入判定之前：并入只会延伸本客自己的相邻单，
-        # 新增夜次若被别人占着仍要 409（不能被「想并」绕过占房校验）
         if blocking_ids(db, hid, room.id, check_in, check_out):
             raise HTTPException(409, f"{room.room_number} 所选时段已被占用")
         rt = db.get(RoomType, room.room_type_id)
         rate = body.rate if body.rate is not None else rt.base_price
         room_type_id = rt.id
     else:
-        # 按房型预订：先解析房型与价格；可售数量校验放到「合并不成立」之后
-        # （客人自己刚订的相邻单会占住该房，先做可售校验会把自己挡住误报满房）
         if not body.room_type_id:
             raise HTTPException(400, "请选择房型或指定房号")
         rt = db.get(RoomType, body.room_type_id)
         if not rt or rt.hotel_id != hid:
             raise HTTPException(400, "房型不存在")
+        lock_rooms_for_write(db, hid, room_type_id=rt.id)
         rate = body.rate if body.rate is not None else rt.base_price
         room_type_id = rt.id
 
@@ -465,14 +555,14 @@ def create_reservation(body: ReservationBody, hotel_id: int | None = None,
 @router.patch("/{res_id}")
 def move_reservation(res_id: int, body: ReservationPatch,
                      user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    r = db.get(Reservation, res_id)
+    require_roles(user, _FRONT_ROLES, "无权限编辑预订")
+    r = lock_reservation(db, res_id)
     if not r or (not can_access_hotel(db, user, r.hotel_id)):
         raise HTTPException(404, "预订不存在")
     if r.status not in ("pending", "confirmed", "checked_in"):
         raise HTTPException(400, "当前状态不可调整（仅待确认 / 已确认 / 在住可拖动）")
     if body.rate is not None and body.rate < 0:
         raise HTTPException(400, "房价不能为负数")
-    # 钟点房占用整日固定：改期会破坏「时长 × 单价」的计费语义，仅允许换房（同占整日）
     if r.stay_type == "hourly" and (body.check_in or body.check_out):
         raise HTTPException(400, "钟点房预订不可拖动改期（占整日固定），如需调整请延住或重新开单")
 
@@ -480,14 +570,18 @@ def move_reservation(res_id: int, body: ReservationPatch,
     cout = body.check_out or r.check_out
     if cout <= cin:
         raise HTTPException(400, "离店日期必须晚于入住日期")
+    if (cout - cin).days > _MAX_STAY_NIGHTS:
+        raise HTTPException(400, f"入住晚数不能超过 {_MAX_STAY_NIGHTS} 晚")
+    if r.status == "checked_in" and cin > date.today():
+        raise HTTPException(400, "在住预订的入住日期不能晚于今天")
 
     old_room = db.get(Room, r.room_id) if r.room_id else None
     span_changed = (cin, cout) != (r.check_in, r.check_out)
     rate_changed = body.rate is not None and body.rate != r.rate
 
-    # 换房 / 校验只在真的指定或已锁定房号时进行；按房型预订（未锁房）允许只改日期
     if body.room_id is not None or r.room_id is not None:
         new_room_id = body.room_id if body.room_id is not None else r.room_id
+        lock_rooms_for_write(db, r.hotel_id, room_id=new_room_id)
         room = db.get(Room, new_room_id)
         if not room or room.hotel_id != r.hotel_id:
             raise HTTPException(400, "客房不存在")
@@ -497,28 +591,35 @@ def move_reservation(res_id: int, body: ReservationPatch,
         if conflict:
             raise HTTPException(409, f"{room.room_number} 所选时段已被占用")
         room_changed = new_room_id != r.room_id
-        # 在住预订换房：旧房转空脏，新房转为在住
         if r.status == "checked_in" and room_changed and old_room:
-            old_room.status = "vacant_dirty"
+            other_in = db.query(Reservation).filter(
+                Reservation.hotel_id == r.hotel_id,
+                Reservation.room_id == old_room.id,
+                Reservation.status == "checked_in",
+                Reservation.id != r.id,
+            ).count()
+            if not other_in and old_room.status != "maintenance":
+                old_room.status = "vacant_dirty"
             room.status = "occupied"
         r.room_id = room.id
+        if room.room_type_id != r.room_type_id:
+            r.room_type_id = room.room_type_id
     else:
-        # 按房型预订（未锁房号）：只改日期，不涉及房间与冲突
         room = None
         room_changed = False
+        if span_changed:
+            lock_rooms_for_write(db, r.hotel_id, room_type_id=r.room_type_id)
+            if not free_rooms(db, r.hotel_id, r.room_type_id, cin, cout, exclude_res_id=r.id):
+                raise HTTPException(409, "所选新住期该房型已满房")
 
     r.check_in = cin
     r.check_out = cout
     if rate_changed:
         r.rate = body.rate
 
-    # 同步房费账目：按新晚数 / 新房价重算，并把合并/延住留下的多条房费行收拢为一条
-    # （旧版只重算首条，叠加延住行会双重计费——已在 recalc_room_charge 内统一收拢）。
-    # 钟点预订不按晚重算（账目 = 小时 × 单价，换房不影响）。
     if span_changed or rate_changed:
         recalc_room_charge(db, r)
 
-    # ---- 客人姓名 / 手机号 / 来源 / 备注（编辑预订；口径同在住登记编辑）----
     guest = db.get(Guest, r.guest_id)
     changes: list[str] = []
     apply_guest_identity_changes(
@@ -545,7 +646,8 @@ def move_reservation(res_id: int, body: ReservationPatch,
 # ---------- 确认 ----------
 @router.post("/{res_id}/confirm")
 def confirm_reservation(res_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    r = db.get(Reservation, res_id)
+    require_roles(user, _FRONT_ROLES, "无权限确认预订")
+    r = lock_reservation(db, res_id)
     if not r or (not can_access_hotel(db, user, r.hotel_id)):
         raise HTTPException(404, "预订不存在")
     if r.status != "pending":
@@ -558,16 +660,11 @@ def confirm_reservation(res_id: int, user: User = Depends(get_current_user), db:
     return res_out(db, r)
 
 
-# ---------- 取消 ----------
-@router.post("/{res_id}/cancel")
-def cancel_reservation(res_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    r = db.get(Reservation, res_id)
-    if not r or (not can_access_hotel(db, user, r.hotel_id)):
-        raise HTTPException(404, "预订不存在")
+def cancel_reservation_in_tx(db: Session, r: Reservation, user: User) -> None:
+    """在当前事务内取消一笔未到店预订（不主动 commit，供批量 OTA 取消/改签保持原子性）。"""
     if r.status not in ("pending", "confirmed"):
         raise HTTPException(400, "仅待确认 / 已确认的预订可取消")
     r.status = "cancelled"
-    # 取消是整条流转里唯一清除已收款的环节（撤销入住 / 撤销退房都保留款项）
     pays = db.query(Payment).filter(Payment.reservation_id == r.id).all()
     paid_total = money(sum(p.amount for p in pays))
     for p in pays:
@@ -579,6 +676,16 @@ def cancel_reservation(res_id: int, user: User = Depends(get_current_user), db: 
     log_op(db, r.hotel_id, user, "reservation_cancel", "reservation", r.id,
            f"取消预订 {r.code}（{g.name if g else ''}）"
            + (f" · 清除已收款 ¥{fmt_money(paid_total)}" if paid_total > 0 else ""))
+
+
+# ---------- 取消 ----------
+@router.post("/{res_id}/cancel")
+def cancel_reservation(res_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    require_roles(user, _FRONT_ROLES, "无权限取消预订")
+    r = lock_reservation(db, res_id)
+    if not r or (not can_access_hotel(db, user, r.hotel_id)):
+        raise HTTPException(404, "预订不存在")
+    cancel_reservation_in_tx(db, r, user)
     db.commit()
     return res_out(db, r)
 
@@ -587,10 +694,8 @@ def cancel_reservation(res_id: int, user: User = Depends(get_current_user), db: 
 @router.get("/overtime")
 def hourly_overtime(user: User = Depends(get_current_user), db: Session = Depends(get_db),
                     hotel_id: int | None = Query(default=None)):
-    """本店当前已到时的在住钟点房（now > 实际入住时刻 + 购买小时数），按超时降序。
-
-    前端 OvertimeAlert 每 30s 轮询本端点；延住（hours 累加）/撤销入住（时刻清空）/
-    退房（状态离开 checked_in）都会让预订自然退出本列表。"""
+    """本店当前已到时的在住钟点房（now > 实际入住时刻 + 购买小时数），按超时降序。"""
+    require_roles(user, _FRONT_ROLES, "无权限查看超时钟点房")
     hid = resolve_hotel_id(db, user, hotel_id)
     if hid is None:
         return []
@@ -601,16 +706,29 @@ def hourly_overtime(user: User = Depends(get_current_user), db: Session = Depend
                     Reservation.actual_check_in.isnot(None))
             .all())
     now = datetime.now()
-    out = []
+    overdue: list[tuple[Reservation, datetime, int]] = []
     for r in rows:
         due = r.actual_check_in + timedelta(hours=r.hours)
         over_min = int((now - due).total_seconds() // 60)
-        if over_min <= 0:
-            continue
-        room = db.get(Room, r.room_id) if r.room_id else None
-        g = db.get(Guest, r.guest_id)
-        ch = db.get(Channel, r.channel_id) if r.channel_id else None
-        items_total, paid_total = folio_totals(db, r.id)
+        if over_min > 0:
+            overdue.append((r, due, over_min))
+    if not overdue:
+        return []
+    ov_ids = [r.id for r, _, _ in overdue]
+    rooms = {rm.id: rm for rm in db.query(Room).filter(Room.id.in_({r.room_id for r, _, _ in overdue if r.room_id})).all()}
+    guests = {g.id: g for g in db.query(Guest).filter(Guest.id.in_({r.guest_id for r, _, _ in overdue})).all()}
+    channels = {c.id: c for c in db.query(Channel).filter(Channel.id.in_({r.channel_id for r, _, _ in overdue if r.channel_id})).all()}
+    chg_map = dict(db.query(FolioItem.reservation_id, sa_func.sum(FolioItem.amount))
+                   .filter(FolioItem.reservation_id.in_(ov_ids)).group_by(FolioItem.reservation_id).all())
+    pay_map = dict(db.query(Payment.reservation_id, sa_func.sum(Payment.amount))
+                   .filter(Payment.reservation_id.in_(ov_ids)).group_by(Payment.reservation_id).all())
+    out = []
+    for r, due, over_min in overdue:
+        room = rooms.get(r.room_id) if r.room_id else None
+        g = guests.get(r.guest_id)
+        ch = channels.get(r.channel_id) if r.channel_id else None
+        items_total = money(chg_map.get(r.id) or 0)
+        paid_total = money(pay_map.get(r.id) or 0)
         out.append({
             "reservation_id": r.id,
             "code": r.code,
@@ -630,14 +748,15 @@ def hourly_overtime(user: User = Depends(get_current_user), db: Session = Depend
 # ---------- 入住 ----------
 @router.post("/{res_id}/check-in")
 def check_in(res_id: int, body: CheckInBody, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    r = db.get(Reservation, res_id)
+    require_roles(user, _FRONT_ROLES, "无权限办理入住")
+    r = lock_reservation(db, res_id)
     if not r or (not can_access_hotel(db, user, r.hotel_id)):
         raise HTTPException(404, "预订不存在")
     if r.status not in ("pending", "confirmed"):
         raise HTTPException(400, "仅待确认 / 已确认的预订可办理入住")
-    # 未来入住的预订只能保持预订状态：入住/退房都必须等到入住日当天之后
     if r.check_in > date.today():
         raise HTTPException(400, f"入住日期为 {r.check_in:%m/%d}，尚未到店，当前只能预订，入住日当天方可办理入住")
+    lock_rooms_for_write(db, r.hotel_id, room_id=body.room_id)
     room = db.get(Room, body.room_id)
     if not room or room.hotel_id != r.hotel_id:
         raise HTTPException(400, "客房不存在")
@@ -680,7 +799,8 @@ def check_in(res_id: int, body: CheckInBody, user: User = Depends(get_current_us
 @router.patch("/{res_id}/registration")
 def edit_registration(res_id: int, body: RegistrationBody,
                       user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    r = db.get(Reservation, res_id)
+    require_roles(user, _FRONT_ROLES, "无权限编辑在住登记")
+    r = lock_reservation(db, res_id)
     if not r or (not can_access_hotel(db, user, r.hotel_id)):
         raise HTTPException(404, "预订不存在")
     if r.status != "checked_in":
@@ -689,20 +809,20 @@ def edit_registration(res_id: int, body: RegistrationBody,
     g = db.get(Guest, r.guest_id)
     changes: list[str] = []
 
-    # ---- 客人姓名 / 手机号：同步客户档案 ----
     new_name = body.guest_name.strip() if body.guest_name is not None else None
     new_phone = body.guest_phone.strip() if body.guest_phone is not None else None
     apply_guest_identity_changes(db, r, g, new_name, new_phone, changes)
 
-    # ---- 入住天数（仅普通房）：离店日 = 入住日 + 天数，冲突只按未到店预订计 ----
+    nights_changed = False
     if body.nights is not None:
         if r.stay_type == "hourly":
             raise HTTPException(400, "钟点房按小时计，请用「延住」调整时长")
-        if body.nights < 1:
-            raise HTTPException(400, "入住天数至少 1 晚")
+        if not (1 <= body.nights <= _MAX_STAY_NIGHTS):
+            raise HTTPException(400, f"入住天数需在 1–{_MAX_STAY_NIGHTS} 晚之间")
         new_out = r.check_in + timedelta(days=body.nights)
         if new_out != r.check_out:
             if r.room_id:
+                lock_rooms_for_write(db, r.hotel_id, room_id=r.room_id)
                 conflict = blocking_ids(db, r.hotel_id, r.room_id, r.check_in, new_out,
                                         exclude=r.id, include_checked_in=False)
                 if conflict:
@@ -710,18 +830,17 @@ def edit_registration(res_id: int, body: RegistrationBody,
                     raise HTTPException(409, f"{room.room_number if room else '客房'} 新住期已被其他预订占用")
             changes.append(f"住期 {r.check_out:%m/%d}→{new_out:%m/%d}（{body.nights} 晚）")
             r.check_out = new_out
+            nights_changed = True
 
-    # ---- 房价（单价）/ 天数：重算首条房费账目（延住追加行不动） ----
     if body.rate is not None and body.rate < 0:
         raise HTTPException(400, "房价不能为负数")
     rate_changed = body.rate is not None and body.rate != r.rate
     if rate_changed:
         changes.append(f"房价 ¥{fmt_money(r.rate)}→¥{fmt_money(body.rate)}")
         r.rate = body.rate
-    if rate_changed or body.nights is not None:
+    if rate_changed or nights_changed:
         recalc_room_charge(db, r)
 
-    # ---- 来源渠道 / 备注（与「编辑预订」共用 helper）----
     apply_channel_and_notes_changes(db, r, body.channel_id, body.notes, changes)
 
     if not changes:
@@ -736,7 +855,8 @@ def edit_registration(res_id: int, body: RegistrationBody,
 # ---------- 撤销入住（入住反向：退回已确认、房态转空脏，已收款保留） ----------
 @router.post("/{res_id}/undo-check-in")
 def undo_check_in(res_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    r = db.get(Reservation, res_id)
+    require_roles(user, _FRONT_ROLES, "无权限撤销入住")
+    r = lock_reservation(db, res_id)
     if not r or (not can_access_hotel(db, user, r.hotel_id)):
         raise HTTPException(404, "预订不存在")
     if r.status != "checked_in":
@@ -746,11 +866,9 @@ def undo_check_in(res_id: int, user: User = Depends(get_current_user), db: Sessi
     room = db.get(Room, r.room_id) if r.room_id else None
     paid_total = money(sum(p.amount for p in db.query(Payment).filter(Payment.reservation_id == r.id).all()))
 
-    # 款项保留：只有「取消预订」才清除已收款（撤销入住/撤销退房均不动 payments）
     r.status = "confirmed"
-    r.actual_check_in = None  # 到时提醒口径随之失效；再入住会重新写入
+    r.actual_check_in = None
 
-    # 同房还有其他在住客人（前客未退场景）时不动房态，否则退回空脏待清洁
     other_guests = []
     if room:
         other_guests = (db.query(Reservation)
@@ -759,13 +877,14 @@ def undo_check_in(res_id: int, user: User = Depends(get_current_user), db: Sessi
                                 Reservation.status == "checked_in",
                                 Reservation.id != r.id)
                         .all())
-    if room and not other_guests:
+    if room and not other_guests and room.status != "maintenance":
         room.status = "vacant_dirty"
 
     log_op(db, r.hotel_id, user, "check_in_undo", "reservation", r.id,
            f"撤销入住 {g.name if g else ''} · {r.code} · {room.room_number if room else '未分配'} · "
            f"退回已确认"
-           + (f" · 房态转空脏" if room and not other_guests else " · 同房仍有在住客人，房态不变")
+           + (" · 房间维修中，房态不变" if room and room.status == "maintenance"
+              else (" · 房态转空脏" if room and not other_guests else " · 同房仍有在住客人，房态不变"))
            + (f" · 已收款 ¥{fmt_money(paid_total)} 保留" if paid_total > 0 else ""))
     db.commit()
     return res_out(db, r)
@@ -774,38 +893,41 @@ def undo_check_in(res_id: int, user: User = Depends(get_current_user), db: Sessi
 # ---------- 撤销退房（退房反向：回到在住，已收款保留） ----------
 @router.post("/{res_id}/undo-check-out")
 def undo_check_out(res_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    r = db.get(Reservation, res_id)
+    require_roles(user, _FRONT_ROLES, "无权限撤销退房")
+    r = lock_reservation(db, res_id)
     if not r or (not can_access_hotel(db, user, r.hotel_id)):
         raise HTTPException(404, "预订不存在")
     if r.status != "checked_out":
         raise HTTPException(400, "仅「已退房」预订可撤销退房")
+    ref_out = r.actual_check_out or r.check_out
+    if (date.today() - ref_out).days > 7:
+        raise HTTPException(400, "离店已超过 7 天的历史订单不可撤销退房")
 
     g = db.get(Guest, r.guest_id)
     room = db.get(Room, r.room_id) if r.room_id else None
     paid_total = money(sum(p.amount for p in db.query(Payment).filter(Payment.reservation_id == r.id).all()))
 
-    # 提前退房后尾段可能已售出新单：撤销回到在住会重新占满原订区间，重叠则拒绝
-    # （前台需先处理新单——改房/改期或取消，再撤销退房）
     if room:
+        lock_rooms_for_write(db, r.hotel_id, room_id=room.id)
+        today = date.today()
+        check_end = max(r.check_out, today + timedelta(days=1))
         conflicts = (db.query(Reservation)
                     .filter(Reservation.hotel_id == r.hotel_id,
                             Reservation.room_id == room.id,
                             Reservation.status.in_(["pending", "confirmed", "checked_in"]),
-                            Reservation.check_in < r.check_out,
+                            Reservation.check_in < check_end,
                             Reservation.check_out > r.check_in,
                             Reservation.id != r.id)
                     .all())
         if conflicts:
             detail = "、".join(f"{c.code} {c.check_in:%m/%d}–{c.check_out:%m/%d}" for c in conflicts)
             raise HTTPException(409, detail={
-                "message": f"撤销退房后 {room.room_number} 在原住期内已有其他预订（{detail}），请先调整或取消新预订",
+                "message": f"撤销退房后 {room.room_number} 在原住期或当前已有其他预订（{detail}），请先调整或取消新预订",
                 "conflicts": [c.id for c in conflicts],
             })
 
     r.status = "checked_in"
-    # 撤销退房：清除实际离店日（回到在住，方块恢复原订跨度）
     r.actual_check_out = None
-    # 房间恢复在住；维修中的房不强行改状态（房态由前台决定），并在日志里注明
     room_kept_maint = False
     if room:
         if room.status == "maintenance":
@@ -825,7 +947,8 @@ def undo_check_out(res_id: int, user: User = Depends(get_current_user), db: Sess
 @router.patch("/{res_id}/paid-total")
 def adjust_paid_total(res_id: int, body: PaidTotalBody,
                       user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    r = db.get(Reservation, res_id)
+    require_roles(user, _FRONT_ROLES, "无权限更正实收")
+    r = lock_reservation(db, res_id)
     if not r or (not can_access_hotel(db, user, r.hotel_id)):
         raise HTTPException(404, "预订不存在")
     if r.status not in ("checked_in", "checked_out"):
@@ -843,7 +966,6 @@ def adjust_paid_total(res_id: int, body: PaidTotalBody,
         return res_out(db, r)
 
     if target > cur:
-        # 补收差额：新增一笔收款，保留原有逐笔记录
         assert_method_usable(db, r.hotel_id, body.method)
         diff = money(target - cur)
         db.add(Payment(hotel_id=r.hotel_id, reservation_id=r.id,
@@ -851,7 +973,6 @@ def adjust_paid_total(res_id: int, body: PaidTotalBody,
         summary = (f"更正实收 ¥{fmt_money(cur)}→¥{fmt_money(target)}"
                    f"（补收 ¥{fmt_money(diff)} · {pay_method_label(db, r.hotel_id, body.method)}）")
     else:
-        # 冲减：从最新一笔起删除，最后一笔按差额部分冲减
         remain = money(cur - target)
         for p in reversed(pays):
             if remain <= 0:
@@ -873,20 +994,22 @@ def adjust_paid_total(res_id: int, body: PaidTotalBody,
 # ---------- 退房结算 ----------
 @router.post("/{res_id}/check-out")
 def check_out(res_id: int, body: CheckOutBody, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    r = db.get(Reservation, res_id)
+    require_roles(user, _FRONT_ROLES, "无权限办理退房")
+    r = lock_reservation(db, res_id)
     if not r or (not can_access_hotel(db, user, r.hotel_id)):
         raise HTTPException(404, "预订不存在")
     if r.status != "checked_in":
         raise HTTPException(400, "仅「在住」预订可办理退房")
-    # 未来入住的预订不能退房（与入住同一门槛：入住日当天及之后才可操作）
     if r.check_in > date.today():
         raise HTTPException(400, f"入住日期为 {r.check_in:%m/%d}，尚未到店，不可办理退房")
 
-    # 随退房收取的款项先校验收款方式（本店配置且启用），再计入「收款后余额」判断
     for p in body.payments:
+        if p.amount < 0:
+            raise HTTPException(400, "收款金额不能为负数")
         if p.amount > 0:
+            if len((p.remark or "").strip()) > 120:
+                raise HTTPException(400, "收款备注最多 120 字")
             assert_method_usable(db, r.hotel_id, p.method)
-    # 本次随退房一并收取的款项先计入，再按「收款后余额」判断是否需要强制退房
     paid_now = money(sum(p.amount for p in body.payments if p.amount > 0))
     bal = money(balance_of(db, r.id) - paid_now)
     if bal > 0 and not body.force:
@@ -903,12 +1026,12 @@ def check_out(res_id: int, body: CheckOutBody, user: User = Depends(get_current_
                        created_by=user.id))
         log_op(db, r.hotel_id, user, "payment", "payment", r.id,
                f"收款 ¥{fmt_money(p.amount)} · {pay_method_label(db, r.hotel_id, p.method)}{_remark_suffix(p.remark)}")
+    if paid_now > 0:
+        db.flush()
 
     r.status = "checked_out"
-    # 记录实际离店日（提前退房时早于 check_out，房态盘据此截断灰块并放出尾部「可售」）
     r.actual_check_out = date.today()
     room = db.get(Room, r.room_id) if r.room_id else None
-    # 功能放宽后同房可能有另一位在住客人：此时退房不动房态
     other_guests = []
     if room:
         other_guests = (db.query(Reservation)
@@ -917,15 +1040,15 @@ def check_out(res_id: int, body: CheckOutBody, user: User = Depends(get_current_
                                 Reservation.status == "checked_in",
                                 Reservation.id != r.id)
                         .all())
-    if room and not other_guests:
-        # 退房 → 房态转空脏；由前台在房态盘点「设净」恢复为净房
+    if room and not other_guests and room.status != "maintenance":
         room.status = "vacant_dirty"
     g = db.get(Guest, r.guest_id)
     bal_after = balance_of(db, r.id)
     log_op(db, r.hotel_id, user, "check_out", "reservation", r.id,
            f"退房结算 {g.name if g else ''} · {room.room_number if room else ''} · "
            f"{'结清' if bal_after <= 0 else f'未结清 ¥{fmt_money(bal_after)}'}"
-           + (" · 房态转空脏" if room and not other_guests else " · 同房仍有在住客人，房态不变"))
+           + (" · 房间维修中，房态不变" if room and room.status == "maintenance"
+              else (" · 房态转空脏" if room and not other_guests else " · 同房仍有在住客人，房态不变")))
     db.commit()
     return res_out(db, r)
 
@@ -934,7 +1057,8 @@ def check_out(res_id: int, body: CheckOutBody, user: User = Depends(get_current_
 @router.post("/{res_id}/extend")
 def extend_reservation(res_id: int, body: ExtendBody,
                        user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    r = db.get(Reservation, res_id)
+    require_roles(user, _FRONT_ROLES, "无权限办理延住")
+    r = lock_reservation(db, res_id)
     if not r or (not can_access_hotel(db, user, r.hotel_id)):
         raise HTTPException(404, "预订不存在")
     if r.status != "checked_in":
@@ -946,7 +1070,6 @@ def extend_reservation(res_id: int, body: ExtendBody,
         raise HTTPException(400, "延住价格不能为负数")
 
     if r.stay_type == "hourly":
-        # 钟点房按小时延长：离店日不变（占整日），时长与账目累加
         if body.hours <= 0:
             raise HTTPException(400, "请输入延住小时数")
         new_hours = r.hours + body.hours
@@ -958,11 +1081,11 @@ def extend_reservation(res_id: int, body: ExtendBody,
     else:
         if body.hours:
             raise HTTPException(400, "仅钟点房可按小时延住")
-        if body.nights <= 0:
-            raise HTTPException(400, "请输入延住晚数")
+        if not (1 <= body.nights <= _MAX_STAY_NIGHTS):
+            raise HTTPException(400, f"延住晚数需在 1–{_MAX_STAY_NIGHTS} 晚之间")
         new_out = r.check_out + timedelta(days=body.nights)
-        # 冲突只按未到店预订计（checked_in 不阻挡，与入住放宽口径一致）
         if r.room_id:
+            lock_rooms_for_write(db, r.hotel_id, room_id=r.room_id)
             conflict = blocking_ids(db, r.hotel_id, r.room_id, r.check_in, new_out,
                                     exclude=r.id, include_checked_in=False)
             if conflict:
@@ -989,18 +1112,13 @@ def extend_reservation(res_id: int, body: ExtendBody,
 @router.post("/merge-chain")
 def merge_chain(body: MergeChainBody,
                 user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    """同一客人同房首尾相接的多笔并成一笔：保留最早那笔（订单号不变），
-    其余各笔的房费 / 收款 / 操作日志迁到存活单后删除。
-
-    这是给「历史上已逐笔开出的单」补一刀的入口——从此开单时 POST /api/reservations
-    会自动并入（见 join_chain_target），日常前台不需要手动调它。
-    已退房 / 已取消 / 钟点房 / 状态不一致 / 不相邻 一律 400（历史账目口径不动）。"""
-    ids = list(dict.fromkeys(body.ids))     # 去重保序
+    require_roles(user, _FRONT_ROLES, "无权限合并连住预订")
+    ids = sorted(dict.fromkeys(body.ids))     # 排序防并发加锁死锁
     if len(ids) < 2:
         raise HTTPException(400, "至少选择两笔预订才能合并")
     rows: list[Reservation] = []
     for rid in ids:
-        r = db.get(Reservation, rid)
+        r = lock_reservation(db, rid)
         if not r or (not can_access_hotel(db, user, r.hotel_id)):
             raise HTTPException(404, "预订不存在")
         rows.append(r)
@@ -1008,6 +1126,10 @@ def merge_chain(body: MergeChainBody,
     hotel_id = rows[0].hotel_id
     if any(r.hotel_id != hotel_id for r in rows):
         raise HTTPException(400, "不同酒店的预订不可合并")
+    if any(r.external_ref is not None for r in rows):
+        raise HTTPException(400, "OTA 同步订单不可与其他预订合并")
+    if any(r.room_id is None for r in rows):
+        raise HTTPException(400, "未分配客房的预订不可合并")
     if any(r.stay_type != "normal" for r in rows):
         raise HTTPException(400, "钟点房按小时计，不可与整晚订单合并")
     if any(r.status not in ("pending", "confirmed", "checked_in") for r in rows):
@@ -1076,10 +1198,10 @@ def merge_chain(body: MergeChainBody,
 @router.get("/{res_id}/logs")
 def reservation_logs(res_id: int,
                      user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    require_roles(user, _FRONT_ROLES, "无权限查看预订日志")
     r = db.get(Reservation, res_id)
     if not r or (not can_access_hotel(db, user, r.hotel_id)):
         raise HTTPException(404, "预订不存在")
-    # payment 类日志的 object_id 同样存预订 id，一并纳入
     ops = (db.query(OperationLog)
            .filter(OperationLog.hotel_id == r.hotel_id,
                    OperationLog.object_id == r.id,
@@ -1099,6 +1221,7 @@ def reservation_logs(res_id: int,
 # ---------- 详情（房态盘 / 前台弹层依赖） ----------
 @router.get("/{res_id}")
 def get_reservation(res_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    require_roles(user, _FRONT_ROLES, "无权限查看预订详情")
     r = db.get(Reservation, res_id)
     if not r or (not can_access_hotel(db, user, r.hotel_id)):
         raise HTTPException(404, "预订不存在")
@@ -1108,12 +1231,14 @@ def get_reservation(res_id: int, user: User = Depends(get_current_user), db: Ses
 # ---------- 账目 / 收款 ----------
 @router.get("/{res_id}/folio")
 def get_folio(res_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    require_roles(user, _FRONT_ROLES, "无权限查看账单")
     r = db.get(Reservation, res_id)
     if not r or (not can_access_hotel(db, user, r.hotel_id)):
         raise HTTPException(404, "预订不存在")
     items = db.query(FolioItem).filter(FolioItem.reservation_id == res_id).order_by(FolioItem.created_at, FolioItem.id).all()
     pays = db.query(Payment).filter(Payment.reservation_id == res_id).order_by(Payment.created_at, Payment.id).all()
-    users = {u.id: u.name for u in db.query(User).filter(User.hotel_id == r.hotel_id).all()}
+    uids = {x.created_by for x in items if x.created_by} | {p.created_by for p in pays if p.created_by}
+    users = {u.id: u.name for u in db.query(User).filter(User.id.in_(uids)).all()} if uids else {}
     return {
         "items": [{
             "id": x.id, "category": x.category, "description": x.description,
@@ -1133,18 +1258,24 @@ def get_folio(res_id: int, user: User = Depends(get_current_user), db: Session =
 @router.post("/{res_id}/folio-items")
 def add_folio_item(res_id: int, body: FolioItemBody,
                    user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    r = db.get(Reservation, res_id)
+    require_roles(user, _FRONT_ROLES, "无权限加收费用")
+    r = lock_reservation(db, res_id)
     if not r or (not can_access_hotel(db, user, r.hotel_id)):
         raise HTTPException(404, "预订不存在")
     if r.status not in ("checked_in", "confirmed", "pending"):
         raise HTTPException(400, "当前状态不可加收费用")
+    if body.amount <= 0:
+        raise HTTPException(400, "费用金额需大于 0")
+    desc = (body.description or "").strip()
+    if not desc or len(desc) > 120:
+        raise HTTPException(400, "费用说明需为 1–120 个字符")
     item = FolioItem(hotel_id=r.hotel_id, reservation_id=r.id,
-                     category=body.category, description=body.description,
+                     category=body.category, description=desc,
                      amount=money(body.amount), created_by=user.id)
     db.add(item)
     db.flush()
     log_op(db, r.hotel_id, user, "folio_add", "reservation", r.id,
-           f"加收{dict(room_charge='房费', other='杂费')[body.category]} {body.description} ¥{fmt_money(body.amount)}")
+           f"加收{dict(room_charge='房费', other='杂费')[body.category]} {desc} ¥{fmt_money(body.amount)}")
     db.commit()
     return {"ok": True, "balance_due": balance_of(db, res_id)}
 
@@ -1152,9 +1283,12 @@ def add_folio_item(res_id: int, body: FolioItemBody,
 @router.post("/{res_id}/payments")
 def add_payment(res_id: int, body: PaymentBody,
                 user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    r = db.get(Reservation, res_id)
+    require_roles(user, _FRONT_ROLES, "无权限登记收款")
+    r = lock_reservation(db, res_id)
     if not r or (not can_access_hotel(db, user, r.hotel_id)):
         raise HTTPException(404, "预订不存在")
+    if r.status in ("cancelled", "no_show"):
+        raise HTTPException(400, "已取消或未到店的预订不可登记收款")
     if body.amount <= 0:
         raise HTTPException(400, "收款金额需大于 0")
     remark = (body.remark or "").strip()
@@ -1174,10 +1308,8 @@ def add_payment(res_id: int, body: PaymentBody,
 @router.delete("/{res_id}/payments/{payment_id}")
 def delete_payment(res_id: int, payment_id: int,
                    user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    """按笔删除收款（订单详情收款表行内删除 / 预订列表删错押金）：
-    全状态放行（pending/confirmed 的预收款收错可直接删，cancelled 由取消预订统一清除不再单独删）。
-    物理删除该笔 Payment，写 payment_delete 日志（object_type=payment，object_id 存预订 id）。"""
-    r = db.get(Reservation, res_id)
+    require_roles(user, _FRONT_ROLES, "无权限删除收款")
+    r = lock_reservation(db, res_id)
     if not r or (not can_access_hotel(db, user, r.hotel_id)):
         raise HTTPException(404, "预订不存在")
     if r.status == "cancelled":

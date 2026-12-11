@@ -12,7 +12,8 @@ export default function OtaSyncListener() {
   const toast = useToast()
   useEffect(() => {
     const onSync = (e: Event) => {
-      const msg = (e as CustomEvent<{ message?: string }>).detail?.message
+      const raw = (e as CustomEvent<{ message?: unknown }>).detail?.message
+      const msg = typeof raw === 'string' ? raw.trim() : ''
       qc.invalidateQueries()
       if (msg) toast(msg)
     }

@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useState } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
 import {
   api, clearAuthStorage, getRefreshToken, setAuthToken, setHotelResolver,
   setRefreshToken, setTokenExpiry, type LoginUser,
@@ -17,6 +18,7 @@ interface AuthState {
 const Ctx = createContext<AuthState>(null as any)
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
+  const qc = useQueryClient()
   const [user, setUser] = useState<LoginUser | null>(() => {
     try {
       const raw = localStorage.getItem('pms_user')
@@ -41,6 +43,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const body: any = { username, password }
     if (captchaToken) body.captcha_token = captchaToken
     const r = await api.post('/api/auth/login', body, { skipHotel: true })
+    // 切换账号登录前清空上一会话的全部查询缓存，防止跨账号/跨酒店数据残留
+    void qc.cancelQueries()
+    qc.clear()
     setAuthToken(r.token)
     setRefreshToken(r.refresh_token)
     setTokenExpiry(Date.now() + r.expires_in * 1000)
@@ -50,7 +55,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setActive({ id: aid, name: aname })
     localStorage.setItem('pms_active_hotel', JSON.stringify({ id: aid, name: aname }))
     setHotelResolver(() => aid)
-  }, [applyUser])
+  }, [applyUser, qc])
 
   const logout = useCallback(() => {
     // 顺手在服务端吊销刷新令牌（失败不影响本地退出）
@@ -58,18 +63,23 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     if (rt) {
       api.post('/api/auth/logout', { refresh_token: rt }, { skipHotel: true }).catch(() => {})
     }
+    void qc.cancelQueries()
+    qc.clear()
     clearAuthStorage()
     applyUser(null)
     setActive({ id: null, name: null })
     setHotelResolver(() => null)
     localStorage.removeItem('pms_active_hotel')
-  }, [applyUser])
+  }, [applyUser, qc])
 
   const setActiveHotel = useCallback((id: number, name: string) => {
-    setActive({ id, name })
-    localStorage.setItem('pms_active_hotel', JSON.stringify({ id, name }))
     setHotelResolver(() => id)
-  }, [])
+    localStorage.setItem('pms_active_hotel', JSON.stringify({ id, name }))
+    setActive({ id, name })
+    // 切店立即清空全部业务查询缓存并取消在途请求，彻底防止跨店串缓存（如设置页切店）
+    void qc.cancelQueries()
+    qc.clear()
+  }, [qc])
 
   // 启动时恢复 resolver（副作用放 useEffect，避免渲染期副作用）
   useEffect(() => {

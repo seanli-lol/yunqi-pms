@@ -1,5 +1,5 @@
 """数据库：引擎、会话、模型基类 + 轻量通用迁移（SQLite / MySQL 两方言通用）+ PII 存量回填"""
-from sqlalchemy import Integer, create_engine, inspect, text
+from sqlalchemy import Integer, create_engine, event, inspect, text
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 from app.config import DATABASE_URL
@@ -7,11 +7,21 @@ from app.security import encrypt_field
 
 # check_same_thread 是 SQLite 专属参数，MySQL（PyMySQL）不认识，按方言条件传入
 _is_sqlite = DATABASE_URL.startswith("sqlite")
-engine = create_engine(
-    DATABASE_URL,
-    connect_args={"check_same_thread": False} if _is_sqlite else {},
-    pool_pre_ping=True,
-)
+_engine_kwargs: dict = {
+    "connect_args": {"check_same_thread": False} if _is_sqlite else {},
+    "pool_pre_ping": True,
+}
+if not _is_sqlite:
+    _engine_kwargs["pool_recycle"] = 1800
+engine = create_engine(DATABASE_URL, **_engine_kwargs)
+
+if _is_sqlite:
+    @event.listens_for(engine, "connect")
+    def _sqlite_on_connect(dbapi_conn, _conn_record):
+        cur = dbapi_conn.cursor()
+        cur.execute("PRAGMA foreign_keys=ON")
+        cur.execute("PRAGMA busy_timeout=5000")
+        cur.close()
 SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
 
 
@@ -40,6 +50,8 @@ _MIGRATION_COLUMNS = [
     ("payments", "remark", "VARCHAR(120) NOT NULL DEFAULT ''"),
     # OTA 同步：外部渠道订单号（「单号#间序号」），手工开单为 NULL
     ("reservations", "external_ref", "VARCHAR(64) NULL"),
+    # 会话版本号：登出/停用/改角色递增，使旧 JWT 立即作废
+    ("users", "token_version", "INTEGER NOT NULL DEFAULT 0"),
 ]
 
 # 列类型放宽：仅 MySQL 执行 MODIFY（SQLite 不强制 VARCHAR 长度，无需处理）。
@@ -99,7 +111,7 @@ def backfill_encrypted_fields(db: Session) -> None:
             .filter(Guest.id_number != "", ~Guest.id_number.like("enc1:%"))
             .all())
     for g in rows:
-        g.id_number = encrypt_field(g.id_number)
+        g.id_number = encrypt_field(g.id_number, allow_prefixed=True)
     if rows:
         db.commit()
 

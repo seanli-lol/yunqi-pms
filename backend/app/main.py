@@ -4,7 +4,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.config import FRONTEND_ORIGINS
+from app.config import DOCS_ENABLED, FRONTEND_ORIGINS
 from app.db import Base, SessionLocal, engine, backfill_encrypted_fields, backfill_user_hotels, run_db_migrations
 from app.models import Hotel
 from app.routers import auth, channels, guests, hotels, reports, reservations, rooms
@@ -32,14 +32,21 @@ async def lifespan(app: FastAPI):
     yield
 
 
-app = FastAPI(title="云栖 PMS", version="1.0.0", lifespan=lifespan)
+app = FastAPI(
+    title="云栖 PMS",
+    version="1.0.0",
+    lifespan=lifespan,
+    docs_url="/docs" if DOCS_ENABLED else None,
+    redoc_url="/redoc" if DOCS_ENABLED else None,
+    openapi_url="/openapi.json" if DOCS_ENABLED else None,
+)
 
 app.add_middleware(
     CORSMiddleware,
     allow_origins=FRONTEND_ORIGINS,
     allow_credentials=False,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "Accept"],
 )
 
 app.include_router(auth.router)

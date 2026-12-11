@@ -9,7 +9,16 @@ https://{$PMS_DOMAIN}:{$PMS_PORT:8081} {
         resolvers 223.5.5.5 1.1.1.1
     }
 
+    header {
+        Strict-Transport-Security "max-age=31536000; includeSubDomains"
+        X-Content-Type-Options "nosniff"
+        X-Frame-Options "DENY"
+        Referrer-Policy "strict-origin-when-cross-origin"
+        -Server
+    }
+
     reverse_proxy frontend:80 {
         header_up CF-Connecting-IP {remote_host}
+        header_up X-Forwarded-Proto https
     }
 }
