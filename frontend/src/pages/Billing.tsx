@@ -1,13 +1,20 @@
 import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { api, fmtMoney, md, payMethodLabel, usePayMethods, type Reservation } from '../api'
+import { ChevronRight } from 'lucide-react'
+import { api, fmtMoney, md, moneyInputText, payMethodLabel, round2, usePayMethods, type Reservation } from '../api'
 import { Badge, Dialog, Drawer, Field, PageHead, Spinner, useToast } from '../ui'
+
+type StatModalKind = 'inhouse' | 'unpaid' | null
 
 export default function Billing() {
   const toast = useToast()
   const qc = useQueryClient()
   const [detail, setDetail] = useState<Reservation | null>(null)
-  const [payOpen, setPayOpen] = useState(false)
+  const [statModal, setStatModal] = useState<StatModalKind>(null)
+  // 统一收款弹层目标：可从账单抽屉或「在住挂账 / 未结清账单」弹框内发起
+  const [payTarget, setPayTarget] = useState<{ res: Reservation; defaultAmount: number } | null>(null)
+  const [payAmount, setPayAmount] = useState('')
+  const [payRemark, setPayRemark] = useState('')
   // 收款方式来自设置（各店可配置）；默认值同步进 state，不能只靠 select 渲染兜底
   const pms = usePayMethods()
   const [method, setMethod] = useState('')
@@ -15,6 +22,12 @@ export default function Billing() {
     const codes = pms.data?.map(m => m.code) ?? []
     if (codes.length && !codes.includes(method)) setMethod(codes[0])
   }, [pms.data, method])
+
+  const openPayDialog = (res: Reservation, amount: number) => {
+    setPayTarget({ res, defaultAmount: amount })
+    setPayAmount(amount > 0 ? String(round2(amount)) : '')
+    setPayRemark('')
+  }
 
   const list = useQuery({
     queryKey: ['billing-list'],
@@ -34,19 +47,31 @@ export default function Billing() {
     qc.invalidateQueries({ queryKey: ['billing-list'] })
     qc.invalidateQueries({ queryKey: ['folio'] })
     qc.invalidateQueries({ queryKey: ['dashboard'] })
+    qc.invalidateQueries({ queryKey: ['board'] })
+    qc.invalidateQueries({ queryKey: ['reservations'] })
   }
 
   const payMut = useMutation({
-    mutationFn: (p: { id: number; method: string; amount: number }) =>
-      api.post(`/api/reservations/${p.id}/payments`, { method: p.method, amount: p.amount }),
-    onSuccess: () => { toast('收款成功'); setPayOpen(false); invalidate() },
+    mutationFn: (p: { id: number; method: string; amount: number; remark: string }) =>
+      api.post(`/api/reservations/${p.id}/payments`, { method: p.method, amount: p.amount, remark: p.remark }),
+    onSuccess: () => { toast('收款成功'); setPayTarget(null); invalidate() },
     onError: (e: any) => toast(e.message ?? '收款失败'),
   })
 
   const rows = list.data ?? []
-  const unpaid = rows.filter(r => r.balance_due > 0)
-  const unpaidAmount = unpaid.reduce((s, r) => s + r.balance_due, 0)
-  const inhouse = rows.filter(r => r.status === 'checked_in')
+  const unpaid = rows
+    .filter(r => r.balance_due > 0)
+    .sort((a, b) => b.balance_due - a.balance_due || (a.room_number ?? '').localeCompare(b.room_number ?? ''))
+  const unpaidAmount = round2(unpaid.reduce((s, r) => s + r.balance_due, 0))
+  const inhouse = rows
+    .filter(r => r.status === 'checked_in')
+    .sort((a, b) => b.balance_due - a.balance_due || (a.room_number ?? '').localeCompare(b.room_number ?? ''))
+  const inhouseUnpaid = inhouse.filter(r => r.balance_due > 0)
+  const inhouseUnpaidAmount = round2(inhouseUnpaid.reduce((s, r) => s + r.balance_due, 0))
+
+  const modalRows = statModal === 'inhouse' ? inhouse : statModal === 'unpaid' ? unpaid : []
+  const modalDueTotal = statModal === 'inhouse' ? inhouseUnpaidAmount : unpaidAmount
+  const payNum = round2(Number(payAmount) || 0)
 
   return (
     <>
@@ -55,29 +80,27 @@ export default function Billing() {
         desc={`未结清 ${unpaid.length} 笔 · 应收 ${fmtMoney(unpaidAmount)}`}
       />
 
-      <div className="stats">
-        <div className="card stat">
-          <div className="stat-label">在住挂账</div>
+      <div className="stats stats-2">
+        <button type="button" className="card stat stat-btn" onClick={() => setStatModal('inhouse')}>
+          <div className="stat-head">
+            <span className="stat-label">在住挂账</span>
+            <span className="stat-more">查看明细 <ChevronRight size={14} aria-hidden="true" /></span>
+          </div>
           <div className="stat-value">{inhouse.length}<span className="unit">间</span></div>
-          <div className="stat-sub">在住账单实时更新</div>
-        </div>
-        <div className="card stat">
-          <div className="stat-label">未结清账单</div>
+          <div className="stat-sub">
+            {inhouseUnpaid.length > 0
+              ? <>待结 <b className="down">{fmtMoney(inhouseUnpaidAmount)}</b> · 在住账单实时更新</>
+              : '在住账单实时更新'}
+          </div>
+        </button>
+        <button type="button" className="card stat stat-btn" onClick={() => setStatModal('unpaid')}>
+          <div className="stat-head">
+            <span className="stat-label">未结清账单</span>
+            <span className="stat-more">查看明细 <ChevronRight size={14} aria-hidden="true" /></span>
+          </div>
           <div className="stat-value" style={{ color: unpaid.length ? 'var(--danger-deep)' : undefined }}>{unpaid.length}<span className="unit">笔</span></div>
           <div className="stat-sub">应收 <b className="down">{fmtMoney(unpaidAmount)}</b></div>
-        </div>
-        <div className="card stat" style={{ gridColumn: 'span 2' }}>
-          <div className="stat-label">未结清明细</div>
-          <div className="stat-sub" style={{ marginTop: 10, fontSize: 13.5 }}>
-            {unpaid.length === 0 && '所有账单均已结清 ✓'}
-            {unpaid.slice(0, 3).map(r => (
-              <div key={r.id} style={{ display: 'flex', justifyContent: 'space-between', padding: '4px 0' }}>
-                <span>{r.guest_name} · {r.room_number ?? '未分配'}</span>
-                <b style={{ color: 'var(--danger-deep)' }}>{fmtMoney(r.balance_due)}</b>
-              </div>
-            ))}
-          </div>
-        </div>
+        </button>
       </div>
 
       <div className="card mt-24">
@@ -95,7 +118,7 @@ export default function Billing() {
                   <td data-label="预订号" className="strong">{r.code}</td>
                   <td data-label="客人">
                     <div className="cell-main">{r.guest_name} {r.vip_level && <span className="badge badge-purple" style={{ marginLeft: 4 }}>{r.vip_level}</span>}</div>
-                    <div className="cell-sub">{md(r.check_in)} – {md(r.check_out)} · {r.nights} 晚</div>
+                    <div className="cell-sub">{md(r.check_in)} – {md(r.check_out)} · {r.stay_type === 'hourly' ? `${r.hours} 小时` : `${r.nights} 晚`}</div>
                   </td>
                   <td data-label="房型 / 房号">{r.room_type_name} · {r.room_number ?? '未分配'}</td>
                   <td data-label="住期">{r.check_in.slice(5)} – {r.check_out.slice(5)}</td>
@@ -118,15 +141,90 @@ export default function Billing() {
         </div>
       </div>
 
+      {/* 在住挂账 / 未结清账单 汇总弹框 */}
+      <Dialog
+        open={statModal !== null}
+        onClose={() => { if (!payTarget) setStatModal(null) }}
+        wide
+        title={statModal === 'inhouse' ? '在住挂账明细' : '未结清账单明细'}
+        sub={statModal === 'inhouse'
+          ? `共 ${inhouse.length} 间在住 · 未结 ${inhouseUnpaid.length} 笔 · 待结合计 ${fmtMoney(inhouseUnpaidAmount)}`
+          : `共 ${unpaid.length} 笔未结清 · 应收合计 ${fmtMoney(unpaidAmount)}`}
+        foot={
+          <>
+            <span className="bill-modal-sum">
+              {modalDueTotal > 0
+                ? <>{statModal === 'inhouse' ? '待结合计' : '应收合计'} <b style={{ color: 'var(--danger-deep)' }}>{fmtMoney(modalDueTotal)}</b></>
+                : <span style={{ color: 'var(--success-deep)' }}>全部已结清 ✓</span>}
+            </span>
+            <button className="btn btn-ghost" onClick={() => setStatModal(null)}>关闭</button>
+          </>
+        }
+      >
+        {list.isLoading ? <Spinner /> : modalRows.length === 0 ? (
+          <div className="empty" style={{ padding: '28px 0' }}>
+            {statModal === 'inhouse' ? '当前无在住挂账' : '所有账单均已结清 ✓'}
+          </div>
+        ) : (
+          <div className="bill-modal-list">
+            {modalRows.map(r => (
+                <div className="bill-modal-row" key={r.id}>
+                  <div className="bill-modal-main">
+                    <div className="bill-modal-top">
+                      <span className="bill-modal-name">{r.guest_name}</span>
+                      {r.vip_level && <Badge color="purple">{r.vip_level}</Badge>}
+                      <span className="bill-modal-room">{r.room_number ?? '未分配'} · {r.room_type_name}</span>
+                      {statModal === 'inhouse'
+                        ? (r.balance_due > 0 ? <Badge color="red">待结</Badge> : <Badge color="green">已结清</Badge>)
+                        : (r.status === 'checked_in' ? <Badge color="blue">在住中</Badge> : <Badge color="orange">已离店</Badge>)}
+                    </div>
+                    <div className="bill-modal-sub">
+                      <span>{r.code}</span>
+                      <span>{md(r.check_in)} – {md(r.check_out)} · {r.stay_type === 'hourly' ? `${r.hours} 小时` : `${r.nights} 晚`}</span>
+                      {r.channel_name && <span>{r.channel_name}</span>}
+                    </div>
+                  </div>
+                  <div className="bill-modal-right">
+                    <div className="bill-modal-amt">
+                      <div className={r.balance_due > 0 ? 'due' : 'settled'}>
+                        {r.balance_due > 0 ? `未结 ${fmtMoney(r.balance_due)}` : '已结清'}
+                      </div>
+                      <div className="meta">
+                        房费 {fmtMoney(r.room_charge_total ?? 0)} · 已收 {fmtMoney(r.paid_total ?? 0)}
+                      </div>
+                    </div>
+                    <div className="bill-modal-ops">
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        onClick={() => { setStatModal(null); setDetail(r) }}
+                      >明细</button>
+                      {r.balance_due > 0 && (
+                        <button
+                          type="button"
+                          className="btn btn-primary btn-sm"
+                          onClick={() => openPayDialog(r, r.balance_due)}
+                        >收款</button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+            ))}
+          </div>
+        )}
+      </Dialog>
+
       {/* 账单抽屉 */}
       <Drawer
-        open={detail !== null} onClose={() => setDetail(null)}
+        open={detail !== null} onClose={() => { if (!payTarget) setDetail(null) }}
         title="账单明细"
         sub={detail ? `${detail.code} · ${detail.guest_name} · ${detail.room_number ?? '未分配'}` : ''}
         foot={
           detail && folio.data && folio.data.balance_due > 0 ? (
             <>
-              <button className="btn btn-primary" onClick={() => setPayOpen(true)}>立即收款 {fmtMoney(folio.data.balance_due)}</button>
+              <button className="btn btn-primary" onClick={() => openPayDialog(detail, folio.data.balance_due)}>
+                立即收款 {fmtMoney(folio.data.balance_due)}
+              </button>
             </>
           ) : null
         }
@@ -181,24 +279,42 @@ export default function Billing() {
 
       {/* 收款对话框 */}
       <Dialog
-        open={payOpen} onClose={() => setPayOpen(false)}
+        open={payTarget !== null} onClose={() => setPayTarget(null)}
         title="立即收款"
-        sub={detail ? `${detail.guest_name} · ${detail.code}` : ''}
+        sub={payTarget ? `${payTarget.res.guest_name} · ${payTarget.res.room_number ?? '未分配'} · ${payTarget.res.code}` : ''}
         foot={
           <>
-            <button className="btn btn-ghost" onClick={() => setPayOpen(false)}>取消</button>
+            <button className="btn btn-ghost" onClick={() => setPayTarget(null)}>取消</button>
             <button
               className="btn btn-primary"
-              disabled={payMut.isPending || !folio.data}
-              onClick={() => payMut.mutate({ id: detail!.id, method, amount: folio.data.balance_due })}
-            >确认收款 {folio.data ? fmtMoney(folio.data.balance_due) : ''}</button>
+              disabled={payMut.isPending || !payTarget || payNum <= 0 || !method}
+              onClick={() => payMut.mutate({ id: payTarget!.res.id, method, amount: payNum, remark: payRemark.trim() })}
+            >确认收款 {payNum > 0 ? fmtMoney(payNum) : ''}</button>
           </>
         }
       >
+        <Field label="收款金额（元）" required>
+          <input
+            className="input"
+            inputMode="decimal"
+            value={payAmount}
+            onChange={e => setPayAmount(moneyInputText(e.target.value))}
+            placeholder={payTarget ? String(round2(payTarget.defaultAmount)) : '0.00'}
+          />
+        </Field>
         <Field label="收款方式">
           <select className="select" value={method} onChange={e => setMethod(e.target.value)}>
             {(pms.data ?? []).map(m => <option key={m.code} value={m.code}>{m.name}</option>)}
           </select>
+        </Field>
+        <Field label="备注" hint="选填，最多 120 字">
+          <input
+            className="input"
+            maxLength={120}
+            value={payRemark}
+            onChange={e => setPayRemark(e.target.value)}
+            placeholder="如：退房补收、代收房费"
+          />
         </Field>
       </Dialog>
     </>

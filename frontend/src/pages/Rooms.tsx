@@ -2,14 +2,16 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { AlarmClock, ChevronRight, Clock, X } from 'lucide-react'
+import { AlarmClock, Calendar, ChevronLeft, ChevronRight, Clock, FileText, Search, UserRound, X } from 'lucide-react'
 import {
   api, addDaysIso, fmtMoney, maskPhone, md, mdt, moneyInputText, payMethodLabel, round2, todayIso,
   ROOM_STATUS_LABEL, OP_ACTION_LABEL, OP_ACTION_COLOR,
   usePayMethods,
-  type Board, type BoardRoom, type CalBlock, type Channel, type Folio, type OpLog,
+  type Board, type BoardRoom, type CalBlock, type Channel, type Folio, type Guest, type OpLog,
   type PaidTotalBody, type RegistrationBody, type Reservation, type Room,
 } from '../api'
+import { useAuth } from '../auth'
+import { DateRangeInput, DateRangePopover, diffDaysIso, formatIso, useDateRangePicker } from '../datePicker'
 import { Badge, ConfirmDialog, Dialog, Drawer, Field, PageHead, Segmented, Spinner, useToast, RES_STATUS_BADGE } from '../ui'
 import { AddPaymentDialog, CheckInDialog, EditBookingDialog, ExtendDialog } from '../dialogs'
 import { GuestNameInput } from '../GuestNameInput'
@@ -20,6 +22,11 @@ import { useIsMobileApp } from '../mobile/platform'
     长条明细/提示要显示真实住期时不能用它 */
 function stayNights(b: CalBlock): number {
   return Math.max(1, Math.round((Date.parse(b.check_out) - Date.parse(b.check_in)) / 86400000))
+}
+
+/** 补零短日期 MM/DD（左上角日期区间用，如 12/20 - 01/18） */
+function md2(iso: string): string {
+  return iso ? iso.slice(5).replace('-', '/') : ''
 }
 
 /** 连住合并：同一客人（guest_id 优先）、同来源、同状态、同住法，且「上一笔离店日 == 下一笔入住日」
@@ -136,7 +143,8 @@ interface ChainMergeTarget { roomNo: string; parts: CalBlock[] }
 /** 日历房号列/日期列的设计基准宽度；宽屏下列宽被 CSS 1fr 拉伸，仅作兜底（见 calGeom） */
 const CELL = 88
 const LAB_W = 150
-const DAYS = 14
+const DEFAULT_DAYS = 14
+const MAX_DAYS = 60
 
 /** 房态 → 网格卡片样式类（与设计系统 components.css 的 .room-* 命名一致） */
 const ROOM_CARD_CLS: Record<string, string> = {
@@ -179,6 +187,8 @@ export default function Rooms() {
 function DesktopRooms() {
   const toast = useToast()
   const qc = useQueryClient()
+  const { user } = useAuth()
+  const canSearch = user?.role !== 'housekeeper'
   const calRef = useRef<HTMLDivElement>(null)
   /** 板体横向滚动容器（.cal-scroll）：滚到位时把位移同步给表头层（表头在它外面） */
   const calScrollRef = useRef<HTMLDivElement>(null)
@@ -193,6 +203,9 @@ function DesktopRooms() {
 
   const [view, setView] = useState<'cal' | 'grid'>('cal')
   const [start, setStart] = useState(addDaysIso(todayIso(), -2))
+  const [days, setDays] = useState(DEFAULT_DAYS)
+  const [rangeOpen, setRangeOpen] = useState(false)
+  const [guestDetailId, setGuestDetailId] = useState<number | null>(null)
   const [detailRes, setDetailRes] = useState<Reservation | null>(null)
   // 右下角到时提醒卡深链：其他页面点提醒行 → navigate('/rooms', { state: { openResId } })，
   // 挂载后开对应订单详情抽屉并清掉 state（刷新/前进后退不再重开）
@@ -245,8 +258,8 @@ function DesktopRooms() {
   const [calSel, setCalSel] = useState<CalSelection | null>(null)
 
   const board = useQuery({
-    queryKey: ['board', start],
-    queryFn: () => api.get<Board>(`/api/rooms/board?start=${start}&days=14`),
+    queryKey: ['board', start, days],
+    queryFn: () => api.get<Board>(`/api/rooms/board?start=${start}&days=${days}`),
     staleTime: 10_000,
   })
 
@@ -299,6 +312,7 @@ function DesktopRooms() {
       window.removeEventListener('scroll', syncStuck)
       window.removeEventListener('resize', syncX)
       window.removeEventListener('resize', syncStuck)
+      headCal.style.width = ''
       headCal.style.transform = ''
       if (corner) corner.style.transform = ''
     }
@@ -503,8 +517,9 @@ function DesktopRooms() {
 
       const g = calGeom()
       if (!g) return
+      const curDays = board.data?.day_list.length ?? days
       let col = Math.floor((ev.clientX - g.left - g.labW) / g.cellW)
-      col = Math.max(0, Math.min(DAYS - block.nights, col))
+      col = Math.max(0, Math.min(Math.max(0, curDays - block.nights), col))
       const tRow = document.elementFromPoint(ev.clientX, ev.clientY)?.closest('.cal-room') as HTMLElement | null
 
       // 目标行按 data-room-id 数值匹配（不能用 .cal-lab 的 textContent：脏房标签带「设净」按钮，
@@ -586,12 +601,13 @@ function DesktopRooms() {
     addBookingLine(toRoom(room), date, 1)
   }
 
-  /** 指针 X 坐标 → 日历列号（0..13）。按实测几何换算（见 calGeom），滚动中每次重取。 */
+  /** 指针 X 坐标 → 日历列号（0..curDays-1）。按实测几何换算（见 calGeom），滚动中每次重取。 */
   const colAt = (clientX: number) => {
     const g = calGeom()
     if (!g) return 0
+    const curDays = board.data?.day_list.length ?? days
     const col = Math.floor((clientX - g.left - g.labW) / g.cellW)
-    return Math.max(0, Math.min(DAYS - 1, col))
+    return Math.max(0, Math.min(curDays - 1, col))
   }
 
   /* ---------- 按住空白格横向拖选多天 → 松手按选中天数开单 ---------- */
@@ -669,20 +685,21 @@ function DesktopRooms() {
   }
 
   /* ---------- 已加入订单的日历高亮 ---------- */
-  /** 预订抽屉未提交的行 → 该房在当前 14 天窗口内的高亮区间（列号+跨度；窗外部分裁剪，完全窗外不渲染） */
+  /** 预订抽屉未提交的行 → 该房在当前窗口内的高亮区间（列号+跨度；窗外部分裁剪，完全窗外不渲染） */
   const bookingHighlights = (roomId: number): { idx: number; col: number; span: number }[] => {
-    const days = board.data?.day_list
-    if (!booking || !days?.length) return []
-    const wEnd = addDaysIso(days[0].date, DAYS)   // 半开区间：wEnd 当天已在窗外
+    const dayList = board.data?.day_list
+    if (!booking || !dayList?.length) return []
+    const nDays = dayList.length
+    const wEnd = addDaysIso(dayList[0].date, nDays)   // 半开区间：wEnd 当天已在窗外
     return booking.lines.flatMap((l, idx) => {
       if (l.room.id !== roomId) return []
       const out = addDaysIso(l.checkIn, l.nights)
-      if (out <= days[0].date || l.checkIn >= wEnd) return []
+      if (out <= dayList[0].date || l.checkIn >= wEnd) return []
       // 起点：入住日在窗口内取其列号；更早（「前一天」移走窗口）则从第 0 列起
-      const col = days.findIndex(d => d.date === l.checkIn)
+      const col = dayList.findIndex(d => d.date === l.checkIn)
       const startCol = col >= 0 ? col : 0
       // 终点列（不含）：离店日与窗口末取小者
-      const endCol = out >= wEnd ? DAYS : days.findIndex(d => d.date === out)
+      const endCol = out >= wEnd ? nDays : dayList.findIndex(d => d.date === out)
       const span = endCol - startCol
       return span > 0 ? [{ idx, col: startCol, span }] : []
     })
@@ -964,11 +981,24 @@ function DesktopRooms() {
         <div className="cal-src-legend">
           {channelList.map(c => <span key={c.id}><i style={{ background: c.color }} />{c.name}</span>)}
         </div>
-        <div className="page-actions" style={{ marginLeft: 'auto' }}>
-          <button className="btn btn-ghost btn-sm" onClick={() => setStart(addDaysIso(start, -1))}>‹ 前一天</button>
-          <button className="btn btn-ghost btn-sm" onClick={() => setStart(addDaysIso(todayIso(), -2))}>今天</button>
-          <button className="btn btn-ghost btn-sm" onClick={() => setStart(addDaysIso(start, 1))}>后一天 ›</button>
-        </div>
+        {canSearch && (
+          <RoomsSearchBox
+            onSelectOrder={(r) => {
+              if (booking !== null) { toast('正在开单，请先提交或关闭右侧预订抽屉'); return }
+              if (formDrawerOpen()) return
+              setGuestDetailId(null)
+              setVacantRoom(null)
+              setDetailRes({ id: r.id } as Reservation)
+            }}
+            onSelectGuest={(g) => {
+              if (booking !== null) { toast('正在开单，请先提交或关闭右侧预订抽屉'); return }
+              if (formDrawerOpen()) return
+              setDetailRes(null)
+              setVacantRoom(null)
+              setGuestDetailId(g.id)
+            }}
+          />
+        )}
       </div>
 
       {view === 'cal' ? (
@@ -978,13 +1008,61 @@ function DesktopRooms() {
              页面照常纵向滚动（一行不少），滚到表头贴住顶栏下沿才停住；
           ② .cal-scroll = 板体，只横向滚动（不再自带纵向滚动、不再内联高度）。
           两层同宽同 grid-template-columns，1fr 逐列解析一致；横滚位移由 JS 同步给表头。 */}
-      <div className="cal-board">
+      <div className="cal-board" style={{ ['--cal-days' as any]: bd.day_list.length }}>
       <div className="cal-head-wrap" ref={calHeadRef}>
         <div className="cal" ref={headCalRef}>
           <div className="cal-row cal-head">
             <div className="cal-corner" ref={headCornerRef}>
-              <span className="t">{md(bd.start)} – {md(bd.day_list[bd.day_list.length - 1].date)}</span>
-              <span className="d">14 天 · 今天 {md(todayIso())} 周{['日', '一', '二', '三', '四', '五', '六'][new Date().getDay()]}</span>
+              <div className="cal-corner-top">
+                <button
+                  type="button"
+                  className="cal-corner-date"
+                  onClick={() => setRangeOpen(true)}
+                  title="点击选择日期或自定义时间范围"
+                >
+                  <span>{bd.start}</span>
+                  <Calendar size={13} aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  className="cal-today-btn"
+                  onClick={() => {
+                    setStart(addDaysIso(todayIso(), days >= 4 ? -2 : 0))
+                    calScrollRef.current?.scrollTo({ left: 0 })
+                  }}
+                  title="回到今天"
+                >今</button>
+              </div>
+              <div className="cal-corner-nav">
+                <button
+                  type="button"
+                  className="cal-nav-arrow"
+                  aria-label="上一周期"
+                  title={`往前翻 ${days} 天`}
+                  onClick={() => setStart(addDaysIso(start, -days))}
+                >
+                  <ChevronLeft size={13} />
+                </button>
+                <button
+                  type="button"
+                  className="cal-corner-range"
+                  onClick={() => setRangeOpen(true)}
+                  title={`共 ${bd.days} 天 · 点击自定义时间范围`}
+                >
+                  {bd.day_list.length === 1
+                    ? md2(bd.start)
+                    : `${md2(bd.start)} - ${md2(bd.day_list[bd.day_list.length - 1].date)}`}
+                </button>
+                <button
+                  type="button"
+                  className="cal-nav-arrow"
+                  aria-label="下一周期"
+                  title={`往后翻 ${days} 天`}
+                  onClick={() => setStart(addDaysIso(start, days))}
+                >
+                  <ChevronRight size={13} />
+                </button>
+              </div>
             </div>
             {bd.day_list.map(d => (
               <div key={d.date} className={`cal-h${d.is_today ? ' today' : ''}${['五', '六'].includes(d.weekday) ? ' wknd' : ''}`}>
@@ -1004,7 +1082,7 @@ function DesktopRooms() {
 
           {bd.groups.map(g => (
             <div key={g.room_type_id}>
-              <div className="cal-row"><div className="cal-group">{g.name} · {g.rooms[0]?.floor}F<span className="c">{g.rooms.length} 间</span></div></div>
+              <div className="cal-row"><div className="cal-group"><span className="cal-group-lbl">{g.name} · {g.rooms[0]?.floor}F</span><span className="c">{g.rooms.length} 间</span></div></div>
               {g.rooms.map(room => {
                 const layout = layoutRoomBlocks(room.blocks)
                 // 同列是否已有在住钟点方块：决定退房角标要不要缩成迷你号（86px 窄格放不下整尺寸）
@@ -1763,7 +1841,380 @@ function DesktopRooms() {
           onConfirm={(body) => adjustMut.mutate({ id: adjustRes.id, body })}
         />
       )}
+
+      {/* ---------- 自定义时间范围（点击左上角日期区间打开） ---------- */}
+      {rangeOpen && (
+        <RoomRangeDialog
+          start={start}
+          days={days}
+          onClose={() => setRangeOpen(false)}
+          onApply={(newStart, newDays) => {
+            setStart(newStart)
+            setDays(newDays)
+            setRangeOpen(false)
+            calScrollRef.current?.scrollTo({ left: 0 })
+          }}
+        />
+      )}
+
+      {/* ---------- 搜索点击客户 → 客户信息抽屉（支持从历史入住直达订单详情） ---------- */}
+      <GuestQuickDrawer
+        guestId={guestDetailId}
+        onClose={() => setGuestDetailId(null)}
+        onOpenOrder={(resId) => {
+          setGuestDetailId(null)
+          setDetailRes({ id: resId } as Reservation)
+        }}
+      />
     </>
+  )
+}
+
+/* ---------- 房态盘右上角实时搜索框（分组展示：订单姓名/手机号 + 客户信息） ---------- */
+function RoomsSearchBox({ onSelectOrder, onSelectGuest }: {
+  onSelectOrder: (r: Reservation) => void
+  onSelectGuest: (g: Guest) => void
+}) {
+  const [q, setQ] = useState('')
+  const [debouncedQ, setDebouncedQ] = useState('')
+  const [open, setOpen] = useState(false)
+  const wrapRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    const trimmed = q.trim()
+    if (!trimmed) {
+      setDebouncedQ('')
+      return
+    }
+    const timer = window.setTimeout(() => setDebouncedQ(trimmed), 200)
+    return () => window.clearTimeout(timer)
+  }, [q])
+
+  useEffect(() => {
+    if (!open) return
+    const onDown = (e: MouseEvent) => {
+      if (wrapRef.current?.contains(e.target as Node)) return
+      setOpen(false)
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpen(false)
+    }
+    document.addEventListener('mousedown', onDown)
+    document.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('mousedown', onDown)
+      document.removeEventListener('keydown', onKey)
+    }
+  }, [open])
+
+  const resQuery = useQuery({
+    queryKey: ['rooms-search-res', debouncedQ],
+    enabled: debouncedQ.length > 0,
+    queryFn: () => api.get<Reservation[]>(`/api/reservations?q=${encodeURIComponent(debouncedQ)}`),
+    staleTime: 10_000,
+  })
+  const guestQuery = useQuery({
+    queryKey: ['rooms-search-guests', debouncedQ],
+    enabled: debouncedQ.length > 0,
+    queryFn: () => api.get<Guest[]>(`/api/guests?q=${encodeURIComponent(debouncedQ)}`),
+    staleTime: 10_000,
+  })
+
+  const orders = (resQuery.data ?? []).slice(0, 8)
+  const guests = (guestQuery.data ?? []).slice(0, 8)
+  const searching = q.trim() !== debouncedQ || resQuery.isLoading || guestQuery.isLoading
+  const showPop = open && q.trim().length > 0
+
+  return (
+    <div className="rooms-search" ref={wrapRef}>
+      <Search size={15} className="rooms-search-ico" aria-hidden="true" />
+      <input
+        className="input rooms-search-input"
+        type="text"
+        value={q}
+        placeholder="搜索姓名、手机号、房号或单号"
+        aria-label="搜索订单或客户"
+        onFocus={() => { if (q.trim()) setOpen(true) }}
+        onChange={e => {
+          setQ(e.target.value)
+          setOpen(e.target.value.trim().length > 0)
+        }}
+      />
+      {q && (
+        <button
+          type="button"
+          className="rooms-search-clear"
+          aria-label="清空搜索"
+          onClick={() => { setQ(''); setDebouncedQ(''); setOpen(false) }}
+        >
+          <X size={13} />
+        </button>
+      )}
+
+      {showPop && (
+        <div className="rooms-search-pop" role="listbox" aria-label="搜索结果">
+          <div className="rooms-search-tip">
+            {searching
+              ? '正在搜索…'
+              : (orders.length === 0 && guests.length === 0)
+                ? `未找到「${debouncedQ}」相关的订单或客户`
+                : '点击订单查看详情 · 点击客户查看档案'}
+          </div>
+
+          {!searching && orders.length > 0 && (
+            <div className="rooms-search-sec">
+              <div className="rooms-search-sec-t">订单姓名/手机号</div>
+              {orders.map(r => {
+                const st = RES_STATUS_BADGE[r.status]
+                return (
+                  <button
+                    key={r.id}
+                    type="button"
+                    className="rooms-search-item"
+                    onClick={() => { setOpen(false); onSelectOrder(r) }}
+                  >
+                    <FileText size={15} className="rs-ico" aria-hidden="true" />
+                    <span className="rs-main">
+                      <span className="rs-title">{r.guest_name}{r.guest_phone ? `-${r.guest_phone}` : ''}</span>
+                      <span className="rs-sub">
+                        {r.room_number ? `${r.room_number}房` : '未排房'} · {md(r.check_in)}–{md(r.check_out)} · {r.code}
+                      </span>
+                    </span>
+                    <span className="rs-tags">
+                      {r.channel_name && (
+                        <span
+                          className="rs-ch-tag"
+                          style={{ ['--ch' as any]: r.channel_color || 'var(--text-secondary)' }}
+                        >{r.channel_name}</span>
+                      )}
+                      <span className={`rs-st-tag ${st ? `badge-${st.color}` : 'badge-gray'}`}>
+                        {st?.label ?? r.status}
+                      </span>
+                    </span>
+                  </button>
+                )
+              })}
+            </div>
+          )}
+
+          {!searching && guests.length > 0 && (
+            <div className="rooms-search-sec">
+              <div className="rooms-search-sec-t">客户信息</div>
+              {guests.map(g => (
+                <button
+                  key={g.id}
+                  type="button"
+                  className="rooms-search-item"
+                  onClick={() => { setOpen(false); onSelectGuest(g) }}
+                >
+                  <UserRound size={15} className="rs-ico" aria-hidden="true" />
+                  <span className="rs-main">
+                    <span className="rs-title">{g.name}{g.phone ? `-${g.phone}` : ''}</span>
+                  </span>
+                  {g.stay_count > 0 && <span className="rs-meta">入住 {g.stay_count} 次</span>}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}
+
+/* ---------- 搜索命中客户后的快捷档案抽屉 ---------- */
+function GuestQuickDrawer({ guestId, onClose, onOpenOrder }: {
+  guestId: number | null
+  onClose: () => void
+  onOpenOrder: (resId: number) => void
+}) {
+  const guestQ = useQuery({
+    queryKey: ['guest', guestId],
+    enabled: guestId !== null,
+    queryFn: () => api.get<Guest>(`/api/guests/${guestId!}`),
+  })
+  const g = guestQ.data
+  return (
+    <Drawer
+      open={guestId !== null}
+      onClose={onClose}
+      title="客户信息"
+      sub={g ? `${g.name}${g.phone ? ` · ${g.phone}` : ''}` : ''}
+      foot={<button className="btn btn-primary" onClick={onClose}>关闭</button>}
+    >
+      {guestQ.isLoading || !g ? <Spinner /> : (
+        <>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
+            <span className="avatar" style={{ width: 48, height: 48, fontSize: 18 }}>{g.name.charAt(0)}</span>
+            <div>
+              <div style={{ fontSize: 18, fontWeight: 600 }}>{g.name}</div>
+              <div className="hint" style={{ marginTop: 2 }}>手机 {g.phone || '未登记'}</div>
+            </div>
+          </div>
+          <div className="grid-3 mt-16">
+            <div className="card stat" style={{ padding: '12px 14px' }}>
+              <div className="stat-label">历史入住</div>
+              <div className="stat-value" style={{ fontSize: 20 }}>{g.stay_count}</div>
+            </div>
+            <div className="card stat" style={{ padding: '12px 14px' }}>
+              <div className="stat-label">累计消费</div>
+              <div className="stat-value" style={{ fontSize: 20 }}>{fmtMoney(g.total_spend)}</div>
+            </div>
+            <div className="card stat" style={{ padding: '12px 14px' }}>
+              <div className="stat-label">最近入住</div>
+              <div className="stat-value" style={{ fontSize: 20 }}>{g.last_stay ? md(g.last_stay) : '—'}</div>
+            </div>
+          </div>
+          <div className="section-sub mt-24" style={{ marginBottom: 6 }}>身份信息</div>
+          <div className="list" style={{ border: '1px solid var(--hairline-soft)', borderRadius: 14, overflow: 'hidden' }}>
+            <div className="list-row" style={{ padding: '11px 16px' }}>
+              <span className="list-main"><span className="list-title" style={{ fontWeight: 500, fontSize: 14 }}>手机号</span></span>
+              <span style={{ fontSize: 14, color: 'var(--text-secondary)' }}>{g.phone || '未登记'}</span>
+            </div>
+            <div className="list-row" style={{ padding: '11px 16px' }}>
+              <span className="list-main"><span className="list-title" style={{ fontWeight: 500, fontSize: 14 }}>证件号</span></span>
+              <span style={{ fontSize: 14, color: 'var(--text-secondary)' }}>{g.id_number || '未登记'}</span>
+            </div>
+          </div>
+          {g.notes && (
+            <>
+              <div className="section-sub mt-24" style={{ marginBottom: 6 }}>备注</div>
+              <p className="hint" style={{ whiteSpace: 'pre-wrap' }}>{g.notes}</p>
+            </>
+          )}
+          <div className="section-sub mt-24" style={{ marginBottom: 6 }}>入住记录</div>
+          <div className="list" style={{ border: '1px solid var(--hairline-soft)', borderRadius: 14, overflow: 'hidden' }}>
+            {(g.history ?? []).map(h => (
+              <button
+                key={h.reservation_id}
+                type="button"
+                className="list-row guest-hist-btn"
+                onClick={() => onOpenOrder(h.reservation_id)}
+              >
+                <span className="list-main">
+                  <span className="list-title" style={{ fontWeight: 500, fontSize: 14 }}>
+                    {h.room_number} · {md(h.check_in)} – {md(h.check_out)}
+                  </span>
+                  <span className="list-sub">{RES_STATUS_BADGE[h.status]?.label ?? h.status}</span>
+                </span>
+                <span style={{ fontSize: 13.5, color: 'var(--text-secondary)', fontVariantNumeric: 'tabular-nums' }}>{fmtMoney(h.amount)}</span>
+                <ChevronRight size={14} style={{ color: 'var(--text-tertiary)' }} />
+              </button>
+            ))}
+            {(g.history?.length ?? 0) === 0 && <div className="empty">暂无入住记录</div>}
+          </div>
+        </>
+      )}
+    </Drawer>
+  )
+}
+
+/* ---------- 房态盘自定义时间范围对话框 ---------- */
+function RoomRangeDialog({ start, days, onClose, onApply }: {
+  start: string
+  days: number
+  onClose: () => void
+  onApply: (newStart: string, newDays: number) => void
+}) {
+  const today = todayIso()
+  const [draftStart, setDraftStart] = useState(start)
+  const [draftEnd, setDraftEnd] = useState(() => addDaysIso(start, Math.max(0, days - 1)))
+
+  const picker = useDateRangePicker({
+    start: draftStart,
+    end: draftEnd,
+    onStartChange: (v) => setDraftStart(v),
+    onEndChange: (v) => setDraftEnd(v),
+    allowSameDay: true,
+    startLabel: '开始日期',
+    endLabel: '结束日期',
+  })
+
+  const spanDays = draftStart && draftEnd ? diffDaysIso(draftStart, draftEnd) + 1 : 0
+  const invalidOrder = spanDays < 1
+  const tooLong = spanDays > MAX_DAYS
+  const defaultStart = addDaysIso(today, -2)
+  const isDefault = start === defaultStart && days === DEFAULT_DAYS
+
+  const [ty, tm] = today.split('-').map(Number)
+  const monthStart = formatIso(ty, tm, 1)
+  const monthDays = new Date(ty, tm, 0).getDate()
+
+  const presets = [
+    { key: '7', label: '近 7 天', s: addDaysIso(today, -1), d: 7 },
+    { key: '14', label: '默认 14 天', s: defaultStart, d: DEFAULT_DAYS },
+    { key: '30', label: '近 30 天', s: addDaysIso(today, -2), d: 30 },
+    { key: 'month', label: `本月（${monthDays} 天）`, s: monthStart, d: monthDays },
+  ]
+
+  const applyPreset = (s: string, d: number) => {
+    picker.close()
+    onApply(s, d)
+  }
+
+  return (
+    <Dialog
+      open
+      onClose={onClose}
+      title="自定义时间范围"
+      sub={`选择房态盘展示的起止日期（单次最多 ${MAX_DAYS} 天）`}
+      foot={
+        <>
+          {!isDefault && (
+            <button
+              type="button"
+              className="btn btn-quiet"
+              style={{ marginRight: 'auto' }}
+              onClick={() => applyPreset(defaultStart, DEFAULT_DAYS)}
+            >恢复默认</button>
+          )}
+          <button type="button" className="btn btn-ghost" onClick={onClose}>取消</button>
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled={invalidOrder || tooLong}
+            onClick={() => { picker.close(); onApply(draftStart, spanDays) }}
+          >应用{!invalidOrder && !tooLong ? `（${spanDays} 天）` : ''}</button>
+        </>
+      }
+    >
+      <div className="field">
+        <div className="label">快捷范围</div>
+        <div className="chips">
+          {presets.map(p => {
+            const active = start === p.s && days === p.d
+            return (
+              <button
+                key={p.key}
+                type="button"
+                className={`chip${active ? ' active' : ''}`}
+                onClick={() => applyPreset(p.s, p.d)}
+              >{p.label}</button>
+            )
+          })}
+        </div>
+      </div>
+
+      <div className="form-row mt-16">
+        <Field label="开始日期">
+          <DateRangeInput ctrl={picker} side="start" />
+        </Field>
+        <Field label="结束日期">
+          <DateRangeInput ctrl={picker} side="end" />
+        </Field>
+      </div>
+      <DateRangePopover ctrl={picker} />
+
+      {invalidOrder && (
+        <p className="hint warn">结束日期不能早于开始日期</p>
+      )}
+      {tooLong && (
+        <p className="hint warn">当前已选 {spanDays} 天，房态盘单次最多展示 {MAX_DAYS} 天，请缩短范围</p>
+      )}
+      {!invalidOrder && !tooLong && (
+        <p className="hint">将展示 {draftStart} 至 {draftEnd}，共 {spanDays} 天</p>
+      )}
+    </Dialog>
   )
 }
 
