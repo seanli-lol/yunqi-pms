@@ -167,11 +167,11 @@ export default function Reports() {
               <XAxis dataKey="label" tick={AXIS_TICK} interval="preserveStartEnd" />
               <YAxis tick={AXIS_TICK} domain={[0, 100]} />
               <Tooltip
-                formatter={(v: any) => `${v}%`}
+                formatter={(v: any) => [`${v}%`, '入住率']}
                 contentStyle={TOOLTIP_STYLE} labelStyle={TOOLTIP_LABEL} itemStyle={TOOLTIP_ITEM}
               />
               {/* 1/3 天视图数据点少，单点不画线——必须显式画点，否则图形空白 */}
-              <Line type="monotone" dataKey="occupancy" stroke="var(--accent)" strokeWidth={2.5} dot={chartData.length <= 3 ? { r: 3 } : false} />
+              <Line type="monotone" dataKey="occupancy" name="入住率" stroke="var(--accent)" strokeWidth={2.5} dot={chartData.length <= 3 ? { r: 3 } : false} />
             </LineChart>
           </ResponsiveContainer>
         </div>
