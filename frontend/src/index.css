@@ -55,6 +55,8 @@
   --past-bg: #cfd2d9;
   --past-border: #b3b7c2;
   --past-text: #1f2229;
+  --stay-text: #0c2847;
+  --future-text: #4a2300;
   --dep-bg: #5e636e;
   --dep-bg-hover: #3c4049;
   --dep-border: #5e636e;
@@ -138,6 +140,8 @@
   --past-bg: #363840;
   --past-border: #555864;
   --past-text: #d8dae2;
+  --stay-text: #d9eeff;
+  --future-text: #ffe5bc;
   --dep-bg: #606573;
   --dep-bg-hover: #7a8090;
   --dep-border: #606573;
@@ -1286,8 +1290,8 @@ textarea.input { height: auto; padding: 12px 14px; resize: vertical; }
 }
 .guest-hist-btn:hover { background: var(--row-hover); }
 .cal-h {
-  padding: 11px 6px; text-align: center; border-right: 1px solid var(--hairline-soft);
-  display: flex; flex-direction: row; align-items: baseline; justify-content: center; gap: 5px;
+  padding: 10px 6px; text-align: center; border-right: 1px solid var(--hairline-soft);
+  display: flex; flex-direction: row; align-items: center; justify-content: center; gap: 5px;
 }
 .cal-h:last-child { border-right: 0; }
 .cal-h .dt { font-size: 13.5px; font-weight: 600; font-variant-numeric: tabular-nums; }
@@ -1433,11 +1437,9 @@ textarea.input { height: auto; padding: 12px 14px; resize: vertical; }
 .cal-block::before { content: ''; position: absolute; left: 0; top: 0; bottom: 0; width: 4px; background: var(--src, var(--text-tertiary)); }
 .cal-block .g { font-size: 12.5px; font-weight: 600; line-height: 1.25; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .cal-block .s { font-size: 11px; line-height: 1.2; opacity: .88; white-space: nowrap; }
-.cal-block.stay { background: var(--accent-tint); border-color: var(--accent-line); color: #0c2847; }
-.cal-block.future { background: var(--warning-tint); border-color: var(--warning-line); color: #4a2300; }
+.cal-block.stay { background: var(--accent-tint); border-color: var(--accent-line); color: var(--stay-text); }
+.cal-block.future { background: var(--warning-tint); border-color: var(--warning-line); color: var(--future-text); }
 .cal-block.past { background: var(--past-bg); border-color: var(--past-border); color: var(--past-text); }
-:root[data-theme="dark"] .cal-block.stay { color: #d9eeff; }
-:root[data-theme="dark"] .cal-block.future { color: #ffe5bc; }
 /* ── 钟点房到时（超时）态：整块换红 + 钟表换闹钟 + 轻脉冲 ──────────
    未来抵店已是 warning 橙，超时必须用 danger 红系区分；欠/超徽章与迷你退房
    角标共存不动（实色徽章在红 tint 上对比度足够）。动效仅 opacity 呼吸一处，
@@ -1475,10 +1477,10 @@ textarea.input { height: auto; padding: 12px 14px; resize: vertical; }
    存根截断后右侧空白即可售（原「可售」虚纹已退役） */
 .cal-block.lane-1, .cal-block.lane-2 {
   flex-direction: row; align-items: center; gap: 4px;
-  padding: 0 8px 0 10px; border-radius: 6px; height: 20px;
+  padding: 0 8px 0 10px; border-radius: 5px; height: 19px;
 }
-.cal-block.lane-1 { align-self: start; margin-top: 5px; }
-.cal-block.lane-2 { align-self: end; margin-bottom: 5px; }
+.cal-block.lane-1 { align-self: start; margin-top: 3px; }
+.cal-block.lane-2 { align-self: end; margin-bottom: 3px; }
 /* 轨带 20px 高：「欠/超」徽章缩小适配 */
 .cal-block.lane-1 .owe, .cal-block.lane-2 .owe,
 .cal-block.lane-1 .over, .cal-block.lane-2 .over { top: 2px; right: 2px; padding: 1px 4px; font-size: 9px; }
