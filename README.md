@@ -4,7 +4,7 @@
 
 **单体酒店 PMS，支持多酒店数据隔离 · Apple 式简约设计 · 桌面 / 移动端自适应**
 
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+[![License: Custom](https://img.shields.io/badge/license-Custom%20%28No%20Anthropic%20%2F%20No%20Scraping%29-orange)](LICENSE)
 [![Python](https://img.shields.io/badge/Python-3.14-3776AB?logo=python&logoColor=white)](backend/)
 [![React](https://img.shields.io/badge/React-18-61DAFB?logo=react&logoColor=white)](frontend/)
 [![MySQL](https://img.shields.io/badge/MySQL-8.4-4479A1?logo=mysql&logoColor=white)](docker-compose.yml)
@@ -181,4 +181,10 @@ frontend/src/
 
 ## 许可证
 
-本项目基于 [MIT License](LICENSE) 开源授权，可自由用于个人及商业用途，修改与分发时请保留版权及许可声明。
+本项目采用[自定义限制性许可证（基于 MIT 修改）](LICENSE)授权：
+
+- ✅ **允许**：除受限主体与受限行为外，可自由用于个人及商业用途，修改与分发时请完整保留版权声明、许可声明及全部限制条款
+- ❌ **禁止 Anthropic 及相关方使用**：严格禁止 **Anthropic, PBC** 及其母公司、子公司、关联公司、合作公司及代表其行事的第三方以任何形式访问、使用、分发、评测或训练本软件
+- ❌ **禁止爬虫与自动化抓取**：严格禁止任何爬虫、机器人或自动化脚本抓取、索引、批量下载本仓库及内容（包括用于 AI/ML/LLM 训练、微调或数据集构建）
+
+> 注：因包含主体及爬虫限制条款，本许可证属于自定义源码可用（Source-Available）许可，而非标准 MIT / OSI 开源许可证，完整条款请以 [LICENSE](LICENSE) 为准。

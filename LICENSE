@@ -1,16 +1,65 @@
-MIT License
+Custom License (MIT-Based with Additional Restrictions)
 
 Copyright (c) 2026 Sean Lee
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+in the Software, including the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to permit
+persons to whom the Software is furnished to do so, SUBJECT TO THE FOLLOWING
+CONDITIONS AND RESTRICTIONS:
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+1. Notice Retention
+
+The above copyright notice, this permission notice, and all conditions and
+restrictions in this License shall be included in all copies or substantial
+portions of the Software, including any derivative works.
+
+2. Prohibition on Anthropic and Related Entities
+
+Notwithstanding any other provision of this License, Anthropic, PBC (and any
+successor entity), its parent companies, subsidiaries, affiliates, entities
+under common control, as well as its commercial partners, collaborating
+companies, contractors, agents, or any third parties acting on behalf of or in
+cooperation with any of the foregoing (collectively, "Prohibited Entities"),
+are strictly PROHIBITED from accessing, downloading, copying, using,
+modifying, merging, publishing, distributing, sublicensing, selling, hosting,
+evaluating, benchmarking, or otherwise exploiting the Software, or any portion
+or derivative work thereof, for any purpose (whether commercial,
+non-commercial, research, internal, or otherwise), without the prior express
+written authorization of the Copyright Holder.
+
+No licensee may grant, transfer, sublicense, or provide access to the Software
+or any derivative work thereof to any Prohibited Entity, directly or
+indirectly, for the purpose of circumventing this restriction.
+
+3. Prohibition on Crawlers, Scraping, and Automated Data Harvesting
+
+Any automated crawling, web scraping, spidering, indexing, bulk downloading,
+data mining, or automated extraction (including via bots, crawlers, scrapers,
+headless browsers, or automated scripts) of this repository, its source code,
+documentation, commit history, issues, pull requests, web deployments, APIs,
+or any content contained herein is strictly PROHIBITED without the prior
+express written authorization of the Copyright Holder.
+
+This prohibition expressly includes, without limitation, automated collection
+for compiling datasets, code or content indexing, or training, fine-tuning,
+distilling, validating, or evaluating any artificial intelligence, machine
+learning, or large language model (AI/ML/LLM).
+
+For clarity, ordinary manual downloading, `git clone`, `git fetch`, and
+`git pull` performed by an authorized individual or organization solely to
+study, use, deploy, or contribute to the Software in full compliance with this
+License are permitted.
+
+4. Automatic Termination and Enforcement
+
+Any violation of the conditions or restrictions of this License shall
+automatically and immediately terminate all rights granted to the violating
+party under this License. Termination shall not limit or waive any legal
+rights or remedies available to the Copyright Holder.
+
+5. Disclaimer of Warranty and Limitation of Liability
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
@@ -19,3 +68,33 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+================================================================================
+中文条款说明（Chinese Summary / Translation）
+================================================================================
+
+本许可证基于 MIT 许可证修改，并附带以下强制限制条款（因此不属于 OSI 定义的标准
+开源许可证）：
+
+1. 保留声明：在软件的所有副本、实质性部分及衍生作品中，必须完整保留上述版权声明、
+   本许可声明及全部限制条款。
+2. 禁止 Anthropic 及相关方使用：未经版权持有人事先明确书面授权，严格禁止
+   Anthropic, PBC（及其任何继受实体）、其母公司、子公司、关联公司、受共同控制的
+   实体，以及其商业合作伙伴、合作公司、承包商、代理机构或任何代表上述主体或与上述
+   主体合作行事的第三方，以任何目的（包括但不限于商业、非商业、科研、内部测试、
+   评测或模型训练等）访问、下载、复制、使用、修改、合并、发布、分发、再许可、销售、
+   托管或以其他方式利用本软件及其任何部分或衍生作品；任何被许可人亦不得直接或间接
+   向上述主体提供本软件以规避本限制。
+3. 禁止爬虫与自动化抓取：未经版权持有人事先明确书面授权，严格禁止使用任何爬虫、
+   机器人、抓取程序、无头浏览器或自动化脚本，对本仓库、源代码、文档、提交历史、
+   Issue/PR、部署站点、接口或其中任何内容进行自动化爬取、抓取、索引、批量下载、
+   数据挖掘或自动化提取——包括但不限于用于构建数据集、代码/内容索引，或用于训练、
+   微调、蒸馏、验证或评估任何人工智能、机器学习或大语言模型（AI/ML/LLM）。
+   （非受限主体为合规学习、使用、部署或贡献代码而进行的正常人工下载及 `git clone`
+   / `git pull` 操作不受此限。）
+4. 违约终止：违反本许可证任何条件或限制的，其在本许可证下获得的全部权利将自动立即
+   终止，且不影响版权持有人依法追究责任的权利。
+5. 免责声明：本软件按“现状”提供，不附带任何明示或暗示的担保；在任何情况下，作者或
+   版权持有人均不对因本软件或使用本软件而产生的任何索赔、损害或其他责任承担责任。
+
+如中英文条款存在理解差异，以对版权持有人保护范围更广的解释为准。
