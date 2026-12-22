@@ -324,6 +324,8 @@ export interface RegistrationBody {
   /** 普通房：改入住天数（离店日 = 入住日 + 天数） */
   nights?: number
   rate?: number
+  /** 整单房费总价（直接按原值重算首条房费，避免除不尽丢分） */
+  total_amount?: number
   channel_id?: number | null
   notes?: string
 }

@@ -165,7 +165,7 @@ export default function Reports() {
             <LineChart data={chartData} margin={{ top: 8, right: 12, bottom: 0, left: -12 }}>
               <CartesianGrid strokeDasharray="4 5" stroke="var(--hairline-soft)" />
               <XAxis dataKey="label" tick={AXIS_TICK} interval="preserveStartEnd" />
-              <YAxis tick={AXIS_TICK} domain={[0, 100]} />
+              <YAxis tick={AXIS_TICK} domain={[0, (dataMax: number) => Math.max(100, Math.ceil(dataMax / 10) * 10)]} />
               <Tooltip
                 formatter={(v: any) => [`${v}%`, '入住率']}
                 contentStyle={TOOLTIP_STYLE} labelStyle={TOOLTIP_LABEL} itemStyle={TOOLTIP_ITEM}

@@ -714,7 +714,7 @@ function RoomsTab() {
                     <td data-label="当前状态">
                       {r.status === 'occupied' ? <Badge color="blue">在住</Badge>
                         : r.status === 'vacant_clean' ? <Badge color="green">空净</Badge>
-                        : r.status === 'vacant_dirty' ? <Badge color="orange">空脏</Badge>
+                        : r.status === 'vacant_dirty' ? <Badge color="red">空脏</Badge>
                         : <Badge color="red">维修</Badge>}
                     </td>
                     <td data-label="备注">{r.notes || '—'}</td>

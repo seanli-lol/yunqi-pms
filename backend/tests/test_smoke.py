@@ -2515,3 +2515,121 @@ def test_security_and_audit_fixes():
     r_logout = client.post("/api/auth/logout", json={"refresh_token": hk_login["refresh_token"]})
     assert r_logout.status_code == 200
     assert client.get("/api/auth/me", headers=h_hk).status_code == 401
+
+
+def test_revenue_reconciliation_and_total_amount():
+    """营收对账修复回归：房费按住期分摊、confirmed 计入/pending+cancelled 排除、钟点 0.5 间夜、整单总价防 1 分尾差。"""
+    from datetime import date, timedelta
+    from app.routers.auth import _login_attempts
+
+    _login_attempts.clear()
+    h = _headers(_login("zhouqi")["token"])
+    rooms = client.get("/api/rooms", headers=h).json()
+    rt_list = client.get("/api/room-types", headers=h).json()
+    big_rt = next(t for t in rt_list if t["name"] == "大床房")
+    big_rooms = [rm for rm in rooms if rm["room_type_id"] == big_rt["id"]]
+    assert len(big_rooms) >= 2
+    rm1, rm2 = big_rooms[0], big_rooms[1]
+
+    # 选远期 3 天空白窗口 [d0, d2]（避免受既有测试或种子数据干扰）
+    today = date.today()
+    d0 = today + timedelta(days=270)
+    d1 = d0 + timedelta(days=1)
+    d2 = d0 + timedelta(days=2)
+    d3 = d0 + timedelta(days=3)
+
+    # 1) 提前预订的 3 晚 confirmed 订单：3 晚总价 ¥379.53（每日精确 ¥126.51），不应算入下单当天 today
+    dash_before = client.get("/api/dashboard", headers=h).json()
+    sum_today_before = client.get(
+        f"/api/reports/summary?from_date={today.isoformat()}&to_date={today.isoformat()}", headers=h).json()
+    assert dash_before["revenue_today"] == sum_today_before["revenue_total"]
+
+    r_multi = client.post("/api/reservations", headers=h, json={
+        "guest_name": "分摊测试客", "guest_phone": "13900097701",
+        "room_id": rm1["id"], "check_in": d0.isoformat(), "check_out": d3.isoformat(),
+        "rate": 126.51, "total_amount": 379.53, "status": "confirmed",
+    })
+    assert r_multi.status_code == 200, r_multi.text
+    rid_multi = r_multi.json()["id"]
+    assert r_multi.json()["room_charge_total"] == 379.53
+
+    # 下单当天（今天）营收不受远期预订影响
+    sum_today_after = client.get(
+        f"/api/reports/summary?from_date={today.isoformat()}&to_date={today.isoformat()}", headers=h).json()
+    assert sum_today_after["revenue_room"] == sum_today_before["revenue_room"]
+
+    # 2) pending（待确认）订单不应计入报表营收
+    r_pend = client.post("/api/reservations", headers=h, json={
+        "guest_name": "待确认客", "guest_phone": "13900097702",
+        "room_id": rm2["id"], "check_in": d0.isoformat(), "check_out": d1.isoformat(),
+        "rate": 500.0, "status": "pending",
+    })
+    assert r_pend.status_code == 200, r_pend.text
+    rid_pend = r_pend.json()["id"]
+
+    # 校验 d0/d1/d2 每日精确分摊 ¥126.51，且 summary / trends / room-types / day 四处口径 100% 一致
+    tr = client.get(f"/api/reports/trends?from_date={d0.isoformat()}&to_date={d2.isoformat()}", headers=h).json()
+    assert [x["revenue_room"] for x in tr] == [126.51, 126.51, 126.51]
+    sm = client.get(f"/api/reports/summary?from_date={d0.isoformat()}&to_date={d2.isoformat()}", headers=h).json()
+    assert sm["revenue_room"] == 379.53 and sm["sold_nights"] == 3.0
+    rt_rows = client.get(f"/api/reports/room-types?from_date={d0.isoformat()}&to_date={d2.isoformat()}", headers=h).json()
+    assert round(sum(x["revenue"] for x in rt_rows), 2) == sm["revenue_room"]
+    day0 = client.get(f"/api/reports/day?day={d0.isoformat()}", headers=h).json()
+    assert day0["revenue_room"] == 126.51 and day0["occupancy"] == tr[0]["occupancy"]
+
+    # 3) 整单总额除不尽（3 晚 ¥100.00）：PATCH 编辑预订直传 total_amount=100.00 → 不丢 1 分且按分均摊 33.34+33.33+33.33
+    r_ed = client.patch(f"/api/reservations/{rid_multi}", headers=h, json={"rate": 33.33, "total_amount": 100.0})
+    assert r_ed.status_code == 200 and r_ed.json()["room_charge_total"] == 100.0, r_ed.text
+    tr_odd = client.get(f"/api/reports/trends?from_date={d0.isoformat()}&to_date={d2.isoformat()}", headers=h).json()
+    assert [x["revenue_room"] for x in tr_odd] == [33.34, 33.33, 33.33]
+    sm_odd = client.get(f"/api/reports/summary?from_date={d0.isoformat()}&to_date={d2.isoformat()}", headers=h).json()
+    assert sm_odd["revenue_room"] == 100.0
+
+    # 4) 手工开钟点房 3 小时 ¥78.40（rate=26.13 除不尽）→ 账目精确落 ¥78.40，占 0.5 间夜
+    r_h1 = client.post("/api/reservations", headers=h, json={
+        "guest_name": "钟点尾差客", "guest_phone": "13900097703",
+        "room_id": rm2["id"], "check_in": d1.isoformat(), "check_out": d2.isoformat(),
+        "stay_type": "hourly", "hours": 3, "rate": 26.13, "total_amount": 78.40, "status": "confirmed",
+    })
+    assert r_h1.status_code == 200, r_h1.text
+    rid_h1 = r_h1.json()["id"]
+    assert r_h1.json()["room_charge_total"] == 78.40
+    folio_h1 = client.get(f"/api/reservations/{rid_h1}/folio", headers=h).json()
+    assert folio_h1["items"][0]["amount"] == 78.40
+    assert "78.40" in folio_h1["items"][0]["description"]
+
+    # d1 当天：rm1 全日房（1.0 间夜，¥33.33）+ rm2 钟点房（0.5 间夜，¥78.40）= 1.5 间夜，¥111.73
+    sm_d1 = client.get(f"/api/reports/summary?from_date={d1.isoformat()}&to_date={d1.isoformat()}", headers=h).json()
+    tr_d1 = client.get(f"/api/reports/trends?from_date={d1.isoformat()}&to_date={d1.isoformat()}", headers=h).json()
+    rt_d1 = client.get(f"/api/reports/room-types?from_date={d1.isoformat()}&to_date={d1.isoformat()}", headers=h).json()
+    assert sm_d1["revenue_room"] == 111.73
+    assert sm_d1["sold_nights"] == 1.5
+    assert sm_d1["occupancy"] == tr_d1[0]["occupancy"]
+    assert sm_d1["adr"] == round(111.73 / 1.5, 2)
+    assert round(sum(x["revenue"] for x in rt_d1), 2) == 111.73
+
+    # 5) 当日钟点房入住后：编辑在住登记 & 延住均支持 total_amount 精确落账不丢分
+    # 按房型自动挑一间今日可售大床房做钟点入住 + 编辑 + 延住测试，测完退房保持干净
+    r_h2 = client.post("/api/reservations", headers=h, json={
+        "guest_name": "钟点在住尾差客", "guest_phone": "13900097704",
+        "room_type_id": big_rt["id"], "check_in": today.isoformat(),
+        "check_out": (today + timedelta(days=1)).isoformat(),
+        "stay_type": "hourly", "hours": 3, "rate": 26.13, "total_amount": 78.40, "status": "confirmed",
+    })
+    assert r_h2.status_code == 200, r_h2.text
+    rid_h2 = r_h2.json()["id"]
+    h2_room_id = r_h2.json()["room_id"]
+    assert client.post(f"/api/reservations/{rid_h2}/check-in", headers=h,
+                       json={"room_id": h2_room_id}).status_code == 200
+    r_reg = client.patch(f"/api/reservations/{rid_h2}/registration", headers=h,
+                         json={"rate": 26.14, "total_amount": 78.41})
+    assert r_reg.status_code == 200 and r_reg.json()["room_charge_total"] == 78.41, r_reg.text
+    r_ext = client.post(f"/api/reservations/{rid_h2}/extend", headers=h,
+                        json={"nights": 0, "hours": 3, "rate": 26.13, "total_amount": 78.40})
+    assert r_ext.status_code == 200 and r_ext.json()["room_charge_total"] == 156.81, r_ext.text
+    assert client.post(f"/api/reservations/{rid_h2}/check-out", headers=h,
+                       json={"force": True, "payments": []}).status_code == 200
+
+    # 清理远期测试预订
+    for rid in (rid_multi, rid_pend, rid_h1):
+        client.post(f"/api/reservations/{rid}/cancel", headers=h)

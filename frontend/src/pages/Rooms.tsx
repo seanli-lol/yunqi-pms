@@ -140,9 +140,10 @@ interface ChainInfo { roomNo: string; parts: CalBlock[]; anchor: HTMLElement }
 /** 连住合并确认弹层：把浮卡里的多笔并成一笔普通多晚订单（后端保留最早那笔） */
 interface ChainMergeTarget { roomNo: string; parts: CalBlock[] }
 
-/** 日历房号列/日期列的设计基准宽度；宽屏下列宽被 CSS 1fr 拉伸，仅作兜底（见 calGeom） */
+/** 日历左侧房型/房号列与日期列的设计基准宽度；宽屏下列宽被 CSS 1fr 拉伸，仅作兜底（见 calGeom） */
 const CELL = 88
-const LAB_W = 150
+const TYPE_W = 96
+const NUM_W = 78
 const DEFAULT_DAYS = 14
 const MAX_DAYS = 60
 
@@ -444,11 +445,12 @@ function DesktopRooms() {
   const calGeom = () => {
     const cal = calRef.current
     if (!cal) return null
+    const typeCol = cal.querySelector('.cal-type-col') as HTMLElement | null
     const lab = cal.querySelector('.cal-lab') as HTMLElement | null
     const head = headCalRef.current?.querySelector('.cal-h') as HTMLElement | null
     return {
       left: cal.getBoundingClientRect().left,
-      labW: lab?.offsetWidth || LAB_W,
+      labW: (typeCol?.offsetWidth || TYPE_W) + (lab?.offsetWidth || NUM_W),
       cellW: head?.getBoundingClientRect().width || CELL,
     }
   }
@@ -586,8 +588,8 @@ function DesktopRooms() {
       if (booking !== null) toast('正在开单，请先提交或关闭右侧预订抽屉')
       return
     }
-    // 房号标签区只显示房号 / 设净，不触发开单（曾因冒泡被夹到最左列误开单）
-    if ((e.target as HTMLElement).closest('.cal-lab')) return
+    // 房型 / 房号标签区只显示房型 / 房号 / 设净设脏，不触发开单（曾因冒泡被夹到最左列误开单）
+    if ((e.target as HTMLElement).closest('.cal-lab') || (e.target as HTMLElement).closest('.cal-type-col')) return
     if (room.status === 'maintenance' || room.notes.includes('维修')) {
       toast(`${room.number} 维修中，暂不可预订`)
       return
@@ -615,7 +617,7 @@ function DesktopRooms() {
     // 只支持鼠标（触屏/触控板保持单击开单，避免与滚动打架）
     if (e.button !== 0 || e.pointerType !== 'mouse') return
     const target = e.target as HTMLElement
-    if (target.closest('.cal-block') || target.closest('.cal-dep') || target.closest('.cal-lab') || target.closest('.cal-setclean') || target.closest('.cal-setdirty')) return
+    if (target.closest('.cal-block') || target.closest('.cal-dep') || target.closest('.cal-lab') || target.closest('.cal-type-col') || target.closest('.cal-setclean') || target.closest('.cal-setdirty')) return
     // 表单抽屉打开时不启动拖选（防误触）；预订抽屉打开时允许——拖选 = 追加一行
     if (formDrawerOpen()) return
     if (room.status === 'maintenance' || room.notes.includes('维修')) return
@@ -709,8 +711,8 @@ function DesktopRooms() {
   const bookMut = useMutation({
     mutationFn: async (p: {
       guest_name: string; guest_phone: string; channel_id: number | null; notes: string
-      /** 每行独立提交体：房号/日期/单价/天数已在 BookDrawer 内折算 */
-      lines: { room_id: number; check_in: string; check_out: string; rate: number; nights: number; stay_type: 'normal' | 'hourly'; hours: number }[]
+      /** 每行独立提交体：房号/日期/单价/整单总价/天数已在 BookDrawer 内折算 */
+      lines: { room_id: number; check_in: string; check_out: string; rate: number; total_amount: number; nights: number; stay_type: 'normal' | 'hourly'; hours: number }[]
       /** 预收款（选填）：只随第一行提交（一单收一次） */
       deposit?: { amount: number; method: string; remark: string }
     }) => {
@@ -722,7 +724,7 @@ function DesktopRooms() {
             guest_name: p.guest_name, guest_phone: p.guest_phone,
             room_id: l.room_id, check_in: l.check_in, check_out: l.check_out,
             channel_id: p.channel_id, notes: p.notes,
-            stay_type: l.stay_type, hours: l.hours, rate: l.rate,
+            stay_type: l.stay_type, hours: l.hours, rate: l.rate, total_amount: l.total_amount,
             // 预收款只随第一行（多间预订一单收一次，不逐间重复入账）
             ...(i === 0 && p.deposit ? {
               deposit_amount: p.deposit.amount, deposit_method: p.deposit.method, deposit_remark: p.deposit.remark,
@@ -785,7 +787,7 @@ function DesktopRooms() {
 
   /* ---------- 延住（详情弹层 / ExtendDialog） ---------- */
   const extendMut = useMutation({
-    mutationFn: (p: { id: number; body: { nights: number; hours: number; rate: number } }) =>
+    mutationFn: (p: { id: number; body: { nights: number; hours: number; rate: number; total_amount?: number } }) =>
       api.post(`/api/reservations/${p.id}/extend`, p.body),
     onSuccess: (_d, p) => {
       toast(p.body.hours > 0 ? `已延住 ${p.body.hours} 小时` : `已延住 ${p.body.nights} 晚，应收已追加到账单`)
@@ -1076,19 +1078,29 @@ function DesktopRooms() {
       <div className="cal-scroll" ref={calScrollRef}>
         <div className="cal" ref={calRef}>
           <div className="cal-row cal-remain">
-            <div className="rl">可售余量</div>
-            {bd.remain.map((n, i) => <div key={i} className="rc"><b>{n}</b>间</div>)}
+            <div className="cal-remain-left">
+              <span className="rl-type">房型</span>
+              <span className="rl-num">房号</span>
+            </div>
+            {bd.remain.map((n, i) => <div key={i} className="rc">剩<b>{n}</b>间</div>)}
           </div>
 
           {bd.groups.map(g => (
-            <div key={g.room_type_id}>
-              <div className="cal-row"><div className="cal-group"><span className="cal-group-lbl">{g.name} · {g.rooms[0]?.floor}F</span><span className="c">{g.rooms.length} 间</span></div></div>
+            <div key={g.room_type_id} className="cal-type-group">
+              <div
+                className="cal-type-col"
+                title={`${g.name}${g.rooms[0]?.floor ? ` · ${g.rooms[0].floor}F` : ''} · 共 ${g.rooms.length} 间`}
+              >
+                <span className="cal-type-name">{g.name}</span>
+              </div>
+              <div className="cal-type-rows">
               {g.rooms.map(room => {
                 const layout = layoutRoomBlocks(room.blocks)
                 // 同列是否已有在住钟点方块：决定退房角标要不要缩成迷你号（86px 窄格放不下整尺寸）
                 const liveHourlyAt = (col: number) => layout.lanes.some(({ b, span }) =>
                   b.col_start <= col && col < b.col_start + span
                   && b.stay_type === 'hourly' && b.status !== 'checked_out')
+                const canToggle = room.status === 'vacant_dirty' || room.status === 'maintenance' || room.status === 'vacant_clean'
                 return (
                 <div
                   key={room.id}
@@ -1097,9 +1109,19 @@ function DesktopRooms() {
                   onPointerDown={(e) => onCalPointerDown(e, room)}
                   onClick={(e) => onCalClick(e, room)}
                 >
-                  <div className={`cal-lab${room.status === 'vacant_dirty' ? ' dirty' : room.status === 'maintenance' ? ' maint' : ''}`}>
-                    {room.number}
-                    {/* 脏/维修房 → 「设净」；净房 → 「设脏」（房号右侧/左侧小按钮，均不触发行开单） */}
+                  <div className={`cal-lab${room.status === 'vacant_dirty' ? ' dirty' : room.status === 'maintenance' ? ' maint' : ''}${canToggle ? ' has-toggle' : ''}`}>
+                    <span className="cal-room-no">{room.number}</span>
+                    {room.status === 'vacant_dirty' && (
+                      <span className="cal-dirty-ico" aria-hidden="true">
+                        <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" strokeWidth={2.1} strokeLinecap="round" strokeLinejoin="round">
+                          <path d="m16 22-1-4" />
+                          <path d="M19 13.99a1 1 0 0 0 1-1V12a2 2 0 0 0-2-2h-3a1 1 0 0 1-1-1V4a2 2 0 0 0-4 0v5a1 1 0 0 1-1 1H6a2 2 0 0 0-2 2v.99a1 1 0 0 0 1 1" />
+                          <path d="M5 14h14l1.973 6.767A1 1 0 0 1 20 22H4a1 1 0 0 1-.973-1.233z" />
+                          <path d="m8 22 1-4" />
+                        </svg>
+                      </span>
+                    )}
+                    {/* 脏/维修房 → 「设净」；净房 → 「设脏」（悬停显现于房号下方，均不触发行开单） */}
                     {(room.status === 'vacant_dirty' || room.status === 'maintenance') && (
                       <button
                         className="cal-setclean"
@@ -1267,6 +1289,7 @@ function DesktopRooms() {
                 </div>
                 )
               })}
+              </div>
             </div>
           ))}
         </div>
@@ -2255,7 +2278,7 @@ function EditDrawer({ res, channels, busy, onClose, onConfirm }: {
   const unitLabel = hourly ? '小时' : '晚'
   const total = Math.max(0, round2(Number(totalText) || 0))
   const unitPrice = units > 0 ? round2(total / units) : 0
-  const finalTotal = round2(unitPrice * units)
+  const finalTotal = total
 
   /** 改天数时按「折合单价」重算总额（用户口径：总额根据天数计算） */
   const onNightsChange = (v: string) => {
@@ -2295,8 +2318,8 @@ function EditDrawer({ res, channels, busy, onClose, onConfirm }: {
             onClick={() => onConfirm({
               guest_name: name, guest_phone: phone,
               ...(hourly ? {} : { nights }),
-              // 未改动天数与总额 → 不提交 rate（避免无谓改价把分段房费收拢成一条）
-              ...(totalTouched || nightsTouched ? { rate: unitPrice } : {}),
+              // 未改动天数与总额 → 不提交 rate/total_amount（避免无谓改价把分段房费收拢成一条）
+              ...(totalTouched || nightsTouched ? { rate: unitPrice, total_amount: total } : {}),
               channel_id: channelId, notes,
             }, { amount: paidAmount, method })}
           >保存修改</button>
@@ -2531,7 +2554,7 @@ function BookDrawer({ open, lines, channels, busy, onClose, onChangeLines, onSub
   onChangeLines: (lines: BookingLine[]) => void
   onSubmit: (p: {
     guest_name: string; guest_phone: string; channel_id: number | null; notes: string
-    lines: { room_id: number; check_in: string; check_out: string; rate: number; nights: number; stay_type: 'normal' | 'hourly'; hours: number }[]
+    lines: { room_id: number; check_in: string; check_out: string; rate: number; total_amount: number; nights: number; stay_type: 'normal' | 'hourly'; hours: number }[]
     /** 预收款（选填）：只随第一行提交（一单收一次）；金额 > 0 才带 */
     deposit?: { amount: number; method: string; remark: string }
   }) => void
@@ -2620,14 +2643,17 @@ function BookDrawer({ open, lines, channels, busy, onClose, onChangeLines, onSub
   }
   const removeLine = (idx: number) => onChangeLines(lines.filter((_, i) => i !== idx))
 
-  /** 切时长/切整晚：按新单位数 × 当前折合单价重算该行总额（保留用户手改过的单价）；
-      未手改过则回落到该时长的档位整单总价（档位价 ÷ 小时数折成每小时单价，再 × h 还原） */
+  /** 切时长/切整晚：用户手改过单价则按新单位数 × unitRef 重算；
+      未手改过时若精确命中档位直接用档位整单原价（不经先除后乘防丢分） */
   const applyHours = (h: number) => {
     setHours(h)
     const tier = tiers.find(t => t.hours === h)
+    const nextTotal = lines[0].unitRef != null
+      ? round2(h * lines[0].unitRef)
+      : (tier ? round2(tier.price) : round2(h * (firstRoom.hourly_price ?? 0)))
     onChangeLines([{
       ...lines[0],
-      totalText: String(round2(h * (lines[0].unitRef ?? (tier ? round2(tier.price / tier.hours) : (firstRoom.hourly_price ?? 0))))),
+      totalText: String(nextTotal),
     }])
   }
 
@@ -2638,13 +2664,13 @@ function BookDrawer({ open, lines, channels, busy, onClose, onChangeLines, onSub
       lines: lines.map(l => {
         const t = Math.max(0, round2(Number(l.totalText) || 0))
         const n = Math.max(1, l.nights)
-        // 单价 = 整单总额 ÷ 计价单位数：钟点按小时、整晚按天数
+        // 单价 = 整单总额 ÷ 计价单位数；同时透传 total_amount 原值落账避免除不尽丢 1 分
         const rate = round2(t / lineUnits(l))
         if (isHourly) {
           // 钟点：仅第一行（单行模式），check_out 占整日 = check_in + 1 天，后端口径一致
-          return { room_id: l.room.id, check_in: l.checkIn, check_out: addDaysIso(l.checkIn, 1), rate, nights: 1, stay_type: 'hourly' as const, hours }
+          return { room_id: l.room.id, check_in: l.checkIn, check_out: addDaysIso(l.checkIn, 1), rate, total_amount: t, nights: 1, stay_type: 'hourly' as const, hours }
         }
-        return { room_id: l.room.id, check_in: l.checkIn, check_out: addDaysIso(l.checkIn, n), rate, nights: n, stay_type: 'normal' as const, hours: 0 }
+        return { room_id: l.room.id, check_in: l.checkIn, check_out: addDaysIso(l.checkIn, n), rate, total_amount: t, nights: n, stay_type: 'normal' as const, hours: 0 }
       }),
       // 预收款只随第一行（一单收一次，不逐间重复入账）；金额 > 0 才带
       ...(deposit > 0 ? { deposit: { amount: deposit, method: depositMethod, remark: depositRemark.trim() } } : {}),

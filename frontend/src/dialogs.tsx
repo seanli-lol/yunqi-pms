@@ -129,12 +129,12 @@ export function ExtendDialog({ res, busy, drawer = false, onClose, onConfirm }: 
   busy: boolean
   drawer?: boolean
   onClose: () => void
-  onConfirm: (body: { nights: number; hours: number; rate: number }, label: string) => void
+  onConfirm: (body: { nights: number; hours: number; rate: number; total_amount?: number }, label: string) => void
 }) {
   const hourly = res.stay_type === 'hourly'
   const [nights, setNights] = useState('1')
   const [hours, setHours] = useState('1')
-  /** 延住总价（整单）：按数量折算单价提交，后端仍按「数量 × 单价」入账 */
+  /** 延住总价（整单）：按原值透传 total_amount 落账，同时折算单价 rate 展示 */
   const [totalText, setTotalText] = useState(String(hourly ? res.rate : res.rate))
   const n = Math.max(0, Math.round(Number(nights) || 0))
   const h = Math.max(0, Math.round(Number(hours) || 0))
@@ -142,9 +142,9 @@ export function ExtendDialog({ res, busy, drawer = false, onClose, onConfirm }: 
   const unitLabel = hourly ? '小时' : '晚'
   const total = Math.max(0, round2(Number(totalText) || 0))
   const rate = units > 0 ? round2(total / units) : 0
-  const amount = round2(rate * units)
+  const amount = total
   // 提交体按预订类型裁剪：普通预订不携带 hours，钟点预订不携带 nights（后端按类型校验）
-  const body = hourly ? { nights: 0, hours: h, rate } : { nights: n, hours: 0, rate }
+  const body = hourly ? { nights: 0, hours: h, rate, total_amount: total } : { nights: n, hours: 0, rate, total_amount: total }
   const newOut = addDaysIso(res.check_out, n)
   const remain = 12 - res.hours
   const disabled = busy || amount <= 0 || (!hourly && n <= 0) || (hourly && (h <= 0 || h > remain))
@@ -239,7 +239,7 @@ export function EditBookingDialog({ res, channels, busy, onClose, onConfirm }: {
   onConfirm: (body: {
     guest_name?: string; guest_phone?: string
     check_in?: string; check_out?: string
-    rate?: number; channel_id?: number | null; notes?: string
+    rate?: number; total_amount?: number; channel_id?: number | null; notes?: string
   }) => void
 }) {
   const hourly = res.stay_type === 'hourly'
@@ -262,7 +262,7 @@ export function EditBookingDialog({ res, channels, busy, onClose, onConfirm }: {
   const unitLabel = hourly ? '小时' : '晚'
   const total = Math.max(0, round2(Number(totalText) || 0))
   const unitPrice = units > 0 ? round2(total / units) : 0
-  const finalTotal = round2(unitPrice * units)
+  const finalTotal = total
   const segPriced = res.room_charge_total != null
     && Math.abs(res.room_charge_total - round2(res.rate * (hourly ? res.hours : res.nights))) > 0.005
 
@@ -317,8 +317,8 @@ export function EditBookingDialog({ res, channels, busy, onClose, onConfirm }: {
       guest_name: name, guest_phone: phone,
       // 钟点房占整日固定：不携带日期（后端对改期显式 400），只允许改客人/总价/来源/备注
       ...(hourly ? {} : { check_in: checkIn, check_out: addDaysIso(checkIn, nights) }),
-      // 未改动天数与总额 → 不提交 rate（避免无谓改价把分段房费收拢成一条）
-      ...(totalTouched || nightsTouched ? { rate: unitPrice } : {}),
+      // 未改动天数与总额 → 不提交 rate/total_amount（避免无谓改价把分段房费收拢成一条）
+      ...(totalTouched || nightsTouched ? { rate: unitPrice, total_amount: total } : {}),
       channel_id: channelId, notes,
     })
   }

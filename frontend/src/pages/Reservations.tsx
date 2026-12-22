@@ -318,7 +318,7 @@ function NewReservationDialog({ open, onClose, channels, types, onSubmit, onDone
   const unitLabel = stayType === 'hourly' ? '小时' : '晚'
   const total = Math.max(0, round2(Number(totalText) || 0))
   const unitPrice = units > 0 ? round2(total / units) : 0
-  const finalTotal = round2(unitPrice * units)
+  const finalTotal = total
   /** 预收款金额：> 0 才随创建提交 */
   const deposit = round2(Number(depositText) || 0)
 
@@ -382,6 +382,7 @@ function NewReservationDialog({ open, onClose, channels, types, onSubmit, onDone
       channel_id: channelId, notes,
       stay_type: stayType, hours: stayType === 'hourly' ? hours : 0,
       rate: unitPrice,
+      total_amount: total,
       status: 'confirmed',
       // 预收款：金额 > 0 才提交（后端 amount<=0 视为未填，双保险）
       ...(deposit > 0 ? {

@@ -13,6 +13,8 @@ from app.models import (Channel, FolioItem, Guest, OperationLog,
 router = APIRouter(prefix="/api", tags=["reports"])
 _REPORT_ROLES = ("platform_admin", "admin", "receptionist")
 _MAX_RANGE_DAYS = 366
+# 经营报表有效订单状态（与行业 PMS / 订单来了对齐：统计已确认预订、在住、已离店，排除待确认/已取消/未到店）
+_REPORT_STATUSES = ("confirmed", "checked_in", "checked_out")
 
 
 def _range_params(from_date: str | None, to_date: str | None):
@@ -30,58 +32,126 @@ def _range_params(from_date: str | None, to_date: str | None):
 
 
 def _effective_out(r: Reservation) -> date:
-    """实际占用截止日：提前退房后尾段不再计入已售间夜（当日入住当日退至少记入入住当日 1 次）。"""
+    """实际占用截止日：钟点房固定占入住当日；全日房提前退房后尾段不再计入已售间夜与房费分摊（当日入住当日退至少记入入住当日 1 晚）。"""
+    if r.stay_type == "hourly":
+        return r.check_in + timedelta(days=1)
     if r.status == "checked_out" and r.actual_check_out and r.actual_check_out < r.check_out:
         return max(r.actual_check_out, r.check_in + timedelta(days=1))
     return r.check_out
 
 
-def _sold_nights(db: Session, hotel_id: int, frm: date, to: date) -> int:
-    """统计范围内被占用的间夜数（checked_in / checked_out，按实际离店日裁剪）"""
-    res = db.query(Reservation).filter(
-        Reservation.hotel_id == hotel_id,
-        Reservation.status.in_(["checked_in", "checked_out"]),
-        Reservation.check_in < to,
-        Reservation.check_out > frm,
-    ).all()
-    nights = 0
-    for r in res:
-        s = max(r.check_in, frm)
-        e = min(_effective_out(r), to)
-        if e > s:
-            nights += (e - s).days
-    return nights
+def _split_room_charge_by_day(r: Reservation, rc_items: list[FolioItem]) -> dict[date, int]:
+    """将订单的房费账目（room_charge）按有效住期 [check_in, eff_out) 精确分摊到每日（单位：分）。
+
+    口径：
+    - 钟点房 / 单晚房：整笔房费归属 check_in 当日；
+    - 多晚全日房：若已有与每个有效住宿日一一对应的逐日房费记录（如逐日延住、分日定价导入单），
+      则按各日对应记录金额归日；否则（如建单/改期生成的整单单条房费或跨日合算记录），
+      按有效住期晚数以「分」为单位均摊（余数分摊给前几晚），保证各日之和与整单房费分毫不差。
+    """
+    eff_out = _effective_out(r)
+    total_span = max(1, (eff_out - r.check_in).days)
+    if rc_items:
+        total_cents = sum(round(float(x.amount) * 100) for x in rc_items)
+    elif r.stay_type == "hourly":
+        total_cents = round(float(r.hours * r.rate) * 100)
+    else:
+        total_cents = round(float(max(1, (r.check_out - r.check_in).days) * r.rate) * 100)
+
+    if r.stay_type == "hourly" or total_span == 1:
+        return {r.check_in: total_cents}
+
+    stay_dates = [r.check_in + timedelta(days=i) for i in range(total_span)]
+    if len(rc_items) == total_span:
+        item_dates = [x.created_at.date() for x in rc_items]
+        if set(item_dates) == set(stay_dates):
+            return {x.created_at.date(): round(float(x.amount) * 100) for x in rc_items}
+
+    base_cents, rem = divmod(total_cents, total_span)
+    return {d: base_cents + (1 if i < rem else 0) for i, d in enumerate(stay_dates)}
 
 
-def _charges(db: Session, hotel_id: int, frm: date, to: date):
-    """按日统计有效营收账目（仅统计已入住/已退房订单，排除已取消与未到店预订）"""
+def _aggregate_report(db: Session, hotel_id: int, frm: date, to: date):
+    """经营报表唯一聚合源：统一计算 [frm, to] 每日/分房型的房费营收、其他收入与已售间夜。
+
+    - 有效订单：confirmed / checked_in / checked_out（排除 pending / cancelled / no_show）
+    - 房费营收：按订单有效住期 [check_in, _effective_out) 逐日分摊（不按 FolioItem.created_at 归日）
+    - 其他收入（杂费）：按发生/创建时间（FolioItem.created_at）归日
+    - 已售间夜：全日房每晚 1.0 间夜，钟点房每单 0.5 间夜（内部用半间夜整数计数防浮点误差）
+    """
+    end_excl = to + timedelta(days=1)
+    dates = [frm + timedelta(days=i) for i in range((to - frm).days + 1)]
+    day_room_cents: dict[date, int] = {d: 0 for d in dates}
+    day_other_cents: dict[date, int] = {d: 0 for d in dates}
+    day_half_nights: dict[date, int] = {d: 0 for d in dates}
+    type_room_cents: dict[int, int] = {}
+    type_half_nights: dict[int, int] = {}
+
+    res_list = (
+        db.query(Reservation)
+        .filter(
+            Reservation.hotel_id == hotel_id,
+            Reservation.status.in_(_REPORT_STATUSES),
+            Reservation.check_in < end_excl,
+            Reservation.check_out > frm,
+        )
+        .all()
+    )
+    res_ids = [r.id for r in res_list]
+    rc_by_res: dict[int, list[FolioItem]] = {}
+    if res_ids:
+        rc_rows = (
+            db.query(FolioItem)
+            .filter(FolioItem.reservation_id.in_(res_ids), FolioItem.category == "room_charge")
+            .order_by(FolioItem.created_at, FolioItem.id)
+            .all()
+        )
+        for item in rc_rows:
+            rc_by_res.setdefault(item.reservation_id, []).append(item)
+
+    for r in res_list:
+        eff_out = _effective_out(r)
+        if eff_out <= frm or r.check_in >= end_excl:
+            continue
+        daily_cents = _split_room_charge_by_day(r, rc_by_res.get(r.id, []))
+        weight_half = 1 if r.stay_type == "hourly" else 2
+        for d, cents in daily_cents.items():
+            if frm <= d <= to:
+                day_room_cents[d] += cents
+                day_half_nights[d] += weight_half
+                type_room_cents[r.room_type_id] = type_room_cents.get(r.room_type_id, 0) + cents
+                type_half_nights[r.room_type_id] = type_half_nights.get(r.room_type_id, 0) + weight_half
+
     start_dt = datetime.combine(frm, datetime.min.time())
-    end_dt = datetime.combine(to + timedelta(days=1), datetime.min.time())
-    rows = (db.query(FolioItem)
-            .join(Reservation, FolioItem.reservation_id == Reservation.id)
-            .filter(FolioItem.hotel_id == hotel_id,
-                    Reservation.status.in_(["checked_in", "checked_out"]),
-                    FolioItem.created_at >= start_dt,
-                    FolioItem.created_at < end_dt)
-            .all())
-    per_day: dict[str, dict] = {}
-    room_total = other_total = 0.0
-    for x in rows:
-        d = x.created_at.date().isoformat()
-        slot = per_day.setdefault(d, {"revenue": 0.0, "room": 0.0, "other": 0.0})
-        if x.category == "room_charge":
-            slot["room"] += x.amount
-            room_total += x.amount
-        else:
-            slot["other"] += x.amount
-            other_total += x.amount
-        slot["revenue"] += x.amount
-    # 聚合出口统一规整到分（金额已是 DECIMAL(12,2)，此处兜浮点累加尾差）
-    for slot in per_day.values():
-        slot["revenue"] = money(slot["revenue"])
-        slot["room"] = money(slot["room"])
-        slot["other"] = money(slot["other"])
-    return per_day, money(room_total), money(other_total)
+    end_dt = datetime.combine(end_excl, datetime.min.time())
+    other_rows = (
+        db.query(FolioItem)
+        .join(Reservation, FolioItem.reservation_id == Reservation.id)
+        .filter(
+            FolioItem.hotel_id == hotel_id,
+            FolioItem.category != "room_charge",
+            Reservation.status.in_(_REPORT_STATUSES),
+            FolioItem.created_at >= start_dt,
+            FolioItem.created_at < end_dt,
+        )
+        .all()
+    )
+    for x in other_rows:
+        d = x.created_at.date()
+        if d in day_other_cents:
+            day_other_cents[d] += round(float(x.amount) * 100)
+
+    return {
+        "dates": dates,
+        "day_room_cents": day_room_cents,
+        "day_other_cents": day_other_cents,
+        "day_half_nights": day_half_nights,
+        "type_room_cents": type_room_cents,
+        "type_half_nights": type_half_nights,
+        "room_total": money(sum(day_room_cents.values()) / 100),
+        "other_total": money(sum(day_other_cents.values()) / 100),
+        "sold_nights": sum(day_half_nights.values()) / 2,
+    }
 
 
 @router.get("/reports/summary")
@@ -94,8 +164,10 @@ def reports_summary(from_date: str | None = None, to_date: str | None = None,
     days = (to - frm).days + 1
     total_rooms = db.query(Room).filter(Room.hotel_id == hid).count()
     available = total_rooms * days
-    sold = _sold_nights(db, hid, frm, to + timedelta(days=1))
-    per_day, room_total, other_total = _charges(db, hid, frm, to)
+    agg = _aggregate_report(db, hid, frm, to)
+    sold = agg["sold_nights"]
+    room_total = agg["room_total"]
+    other_total = agg["other_total"]
     occupancy = round(sold / available * 100, 1) if available else 0
     adr = round(room_total / sold, 2) if sold else 0
     revpar = round(room_total / available, 2) if available else 0
@@ -103,6 +175,7 @@ def reports_summary(from_date: str | None = None, to_date: str | None = None,
         "occupancy": occupancy, "adr": adr, "revpar": revpar,
         "revenue_total": money(room_total + other_total),
         "revenue_room": room_total, "revenue_other": other_total,
+        "sold_nights": sold,
         "days": days, "rooms": total_rooms,
     }
 
@@ -115,30 +188,18 @@ def reports_trends(from_date: str | None = None, to_date: str | None = None,
     hid = resolve_hotel_id(db, user, hotel_id)
     frm, to = _range_params(from_date, to_date)
     total_rooms = db.query(Room).filter(Room.hotel_id == hid).count()
-    per_day, _, _ = _charges(db, hid, frm, to)
-    res = db.query(Reservation).filter(
-        Reservation.hotel_id == hid,
-        Reservation.status.in_(["checked_in", "checked_out"]),
-        Reservation.check_in < to + timedelta(days=1),
-        Reservation.check_out > frm,
-    ).all()
-    occ_by_day: dict[date, set[int]] = {frm + timedelta(days=i): set() for i in range((to - frm).days + 1)}
-    for r in res:
-        s = max(r.check_in, frm)
-        e = min(_effective_out(r) - timedelta(days=1), to)
-        while s <= e:
-            occ_by_day[s].add(r.room_id or -r.id)
-            s += timedelta(days=1)
+    agg = _aggregate_report(db, hid, frm, to)
     out = []
-    for d in sorted(occ_by_day):
-        ds = d.isoformat()
-        occ = min(len(occ_by_day[d]), total_rooms)
+    for d in agg["dates"]:
+        sold = agg["day_half_nights"][d] / 2
+        rev_room = money(agg["day_room_cents"][d] / 100)
+        rev_other = money(agg["day_other_cents"][d] / 100)
         out.append({
-            "date": ds,
-            "occupancy": round(occ / total_rooms * 100, 1) if total_rooms else 0,
-            "revenue": per_day.get(ds, {}).get("revenue", 0),
-            "revenue_room": per_day.get(ds, {}).get("room", 0),
-            "revenue_other": per_day.get(ds, {}).get("other", 0),
+            "date": d.isoformat(),
+            "occupancy": round(sold / total_rooms * 100, 1) if total_rooms else 0,
+            "revenue": money(rev_room + rev_other),
+            "revenue_room": rev_room,
+            "revenue_other": rev_other,
         })
     return out
 
@@ -150,56 +211,24 @@ def reports_room_types(from_date: str | None = None, to_date: str | None = None,
     require_roles(user, _REPORT_ROLES, "无权限查看经营报表")
     hid = resolve_hotel_id(db, user, hotel_id)
     frm, to = _range_params(from_date, to_date)
+    days = (to - frm).days + 1
     types = db.query(RoomType).filter(RoomType.hotel_id == hid).all()
     room_counts = dict(
         db.query(Room.room_type_id, sa_func.count(Room.id))
         .filter(Room.hotel_id == hid).group_by(Room.room_type_id).all()
     )
-    all_res = db.query(Reservation).filter(
-        Reservation.hotel_id == hid,
-        Reservation.status.in_(["checked_in", "checked_out"]),
-        Reservation.check_in < to + timedelta(days=1),
-        Reservation.check_out > frm,
-    ).all()
-    res_ids = [r.id for r in all_res]
-    rc_sums = (
-        dict(db.query(FolioItem.reservation_id, sa_func.sum(FolioItem.amount))
-             .filter(FolioItem.reservation_id.in_(res_ids), FolioItem.category == "room_charge")
-             .group_by(FolioItem.reservation_id).all())
-        if res_ids else {}
-    )
-    by_type: dict[int, list[Reservation]] = {}
-    for r in all_res:
-        by_type.setdefault(r.room_type_id, []).append(r)
-
+    agg = _aggregate_report(db, hid, frm, to)
     out = []
     for t in types:
         rooms = room_counts.get(t.id, 0)
-        sold = 0
-        revenue = 0.0
-        for r in by_type.get(t.id, []):
-            eff_out = _effective_out(r)
-            s = max(r.check_in, frm)
-            e = min(eff_out, to + timedelta(days=1))
-            if e <= s:
-                continue
-            overlap_days = (e - s).days
-            sold += overlap_days
-            # 优先用实际 room_charge 账目合计（含延住/合并分段价），并按区间重叠晚数分摊跨期订单
-            if r.id in rc_sums and rc_sums[r.id] is not None:
-                order_room_rev = float(rc_sums[r.id])
-            elif r.stay_type == "hourly":
-                order_room_rev = r.hours * r.rate
-            else:
-                order_room_rev = max(1, (r.check_out - r.check_in).days) * r.rate
-            total_span = max(1, (eff_out - r.check_in).days)
-            revenue += order_room_rev * (overlap_days / total_span)
-        available = rooms * ((to - frm).days + 1)
+        sold = agg["type_half_nights"].get(t.id, 0) / 2
+        revenue = money(agg["type_room_cents"].get(t.id, 0) / 100)
+        available = rooms * days
         out.append({
             "room_type_id": t.id, "name": t.name, "rooms": rooms,
             "occupancy": round(sold / available * 100, 1) if available else 0,
             "adr": round(revenue / sold, 2) if sold else 0,
-            "revenue": money(revenue),
+            "revenue": revenue,
         })
     return out
 
@@ -214,16 +243,11 @@ def reports_day(day: str, hotel_id: int | None = None,
     except ValueError:
         raise HTTPException(400, "日期格式应为 YYYY-MM-DD")
     total_rooms = db.query(Room).filter(Room.hotel_id == hid).count()
-    res = db.query(Reservation).filter(
-        Reservation.hotel_id == hid,
-        Reservation.status.in_(["checked_in", "checked_out"]),
-        Reservation.check_in <= d,
-        Reservation.check_out > d,
-    ).all()
-    occ_rooms = {r.room_id or -r.id for r in res if _effective_out(r) > d}
-    occupancy = round(min(len(occ_rooms), total_rooms) / total_rooms * 100, 1) if total_rooms else 0
-    per_day, _, _ = _charges(db, hid, d, d)
-    day_slot = per_day.get(d.isoformat(), {"revenue": 0, "room": 0, "other": 0})
+    agg = _aggregate_report(db, hid, d, d)
+    sold = agg["sold_nights"]
+    occupancy = round(sold / total_rooms * 100, 1) if total_rooms else 0
+    rev_room = agg["room_total"]
+    rev_other = agg["other_total"]
     arrivals = db.query(Reservation).filter(
         Reservation.hotel_id == hid, Reservation.check_in == d,
         Reservation.status.in_(["checked_in", "checked_out", "confirmed", "pending"])).count()
@@ -247,9 +271,9 @@ def reports_day(day: str, hotel_id: int | None = None,
     return {
         "date": d.isoformat(),
         "occupancy": occupancy,
-        "revenue": day_slot["revenue"],
-        "revenue_room": day_slot["room"],
-        "revenue_other": day_slot["other"],
+        "revenue": money(rev_room + rev_other),
+        "revenue_room": rev_room,
+        "revenue_other": rev_other,
         "arrivals": arrivals,
         "departures": departures,
         "operations": operations,
@@ -276,10 +300,11 @@ def dashboard(hotel_id: int | None = None,
     pending_count = db.query(Reservation).filter(
         Reservation.hotel_id == hid, Reservation.status == "pending").count()
 
-    # 今日营收（按账目创建日期，仅统计有效入住/退房单）
-    per_day, room_rev, other_rev = _charges(db, hid, today, today)
-    today_slot = per_day.get(today.isoformat(), {"revenue": 0})
-    revenue_today = today_slot.get("revenue", 0)
+    # 今日营收（与经营报表同源：房费按住期分摊、杂费按发生日，统计 confirmed/checked_in/checked_out）
+    agg = _aggregate_report(db, hid, today, today)
+    room_rev = agg["room_total"]
+    other_rev = agg["other_total"]
+    revenue_today = money(room_rev + other_rev)
 
     # 未结清账单（SQL 聚合一次性计算余额，消除历史全量 N+1 查询）
     charge_sq = (

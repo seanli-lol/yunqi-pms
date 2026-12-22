@@ -24,20 +24,22 @@
   /* ---- 主色 ---- */
   --accent: #0071e3;
   --accent-hover: #0077ed;
-  --accent-deep: #0058a8;
-  --accent-tint: #e8f1fb;
+  --accent-deep: #0b3b75;
+  --accent-tint: #b3dbff;
 
   /* ---- 语义色 ---- */
-  --success: #34c759;  --success-deep: #1e7b3c;  --success-tint: #e8f8ec;
-  --warning: #ff9500;  --warning-deep: #a35a00;  --warning-tint: #fff3e2;
-  --danger:  #ff3b30;  --danger-deep:  #b3251c;  --danger-tint:  #fdecea;
-  --purple:  #af52de;  --purple-deep:  #7a2ea0;  --purple-tint:  #f4ebfa;
+  --success: #34c759;  --success-deep: #13602b;  --success-tint: #c9eed3;
+  --warning: #ff9500;  --warning-deep: #7a3c00;  --warning-tint: #ffd699;
+  --dirty:   #e5484d;  --dirty-deep:   #961822;  --dirty-tint:   #fbc4c8;
+  --danger:  #ff3b30;  --danger-deep:  #9b1a12;  --danger-tint:  #fcd2ce;
+  --purple:  #af52de;  --purple-deep:  #642087;  --purple-tint:  #e6cff6;
 
   /* ---- 语义色描边 ---- */
-  --accent-line:  #c5ddf5;
-  --success-line: #c7edd2;
-  --warning-line: #f5dfc0;
-  --danger-line:  #f5c9c5;
+  --accent-line:  #7bbcf8;
+  --success-line: #7bc992;
+  --warning-line: #e8a445;
+  --dirty-line:   #e8848c;
+  --danger-line:  #ee8f87;
 
   /* ---- 实色/反色对 ---- */
   --on-accent: #ffffff;
@@ -50,19 +52,24 @@
   --tooltip-bg: rgba(29, 29, 31, .92);
   --tooltip-text: #ffffff;
   --scrim: rgba(0, 0, 0, .4);
-  --past-bg: #ededf0;
-  --past-border: #dddde3;
-  --danger-tint-alt: #fbe3e0;
+  --past-bg: #cfd2d9;
+  --past-border: #b3b7c2;
+  --past-text: #1f2229;
+  --dep-bg: #5e636e;
+  --dep-bg-hover: #3c4049;
+  --dep-border: #5e636e;
+  --danger-tint-alt: #f8bcb6;
 
   /* ---- 透明叠色（深浅共用） ---- */
-  --accent-soft: rgba(0, 113, 227, .10);
-  --success-soft: rgba(52, 199, 89, .14);
-  --success-soft-2: rgba(52, 199, 89, .26);
+  --accent-soft: rgba(0, 113, 227, .15);
+  --success-soft: rgba(52, 199, 89, .22);
+  --success-soft-2: rgba(52, 199, 89, .34);
   --success-dash: rgba(52, 199, 89, .5);
   --success-wash-a: rgba(52, 199, 89, .08);
   --success-wash-b: rgba(52, 199, 89, .03);
-  --warning-soft: rgba(255, 149, 0, .14);
-  --warning-soft-2: rgba(255, 149, 0, .26);
+  --warning-soft: rgba(255, 149, 0, .22);
+  --warning-soft-2: rgba(255, 149, 0, .34);
+  --dirty-soft: rgba(229, 72, 77, .20);
   --segment-bg: rgba(120, 120, 128, .12);
   --focus-ring: 0 0 0 3.5px rgba(0, 113, 227, .14);
 
@@ -106,18 +113,20 @@
 
   --accent: #0a84ff;
   --accent-hover: #409cff;
-  --accent-deep: #6cb6ff;
-  --accent-tint: #132a42;
+  --accent-deep: #96ceff;
+  --accent-tint: #163b63;
 
-  --success: #30d158;  --success-deep: #4ade80;  --success-tint: #10281a;
-  --warning: #ff9f0a;  --warning-deep: #ffb95c;  --warning-tint: #2e2110;
-  --danger:  #ff453a;  --danger-deep:  #ff8a80;  --danger-tint:  #311513;
-  --purple:  #bf5af2;  --purple-deep:  #d7a6f7;  --purple-tint:  #26172e;
+  --success: #30d158;  --success-deep: #6ee79c;  --success-tint: #123822;
+  --warning: #ff9f0a;  --warning-deep: #ffc978;  --warning-tint: #422b0e;
+  --dirty:   #ff5c66;  --dirty-deep:   #ffa1a9;  --dirty-tint:   #4a1c23;
+  --danger:  #ff453a;  --danger-deep:  #ff9b93;  --danger-tint:  #451917;
+  --purple:  #bf5af2;  --purple-deep:  #e0b5fa;  --purple-tint:  #331c42;
 
-  --accent-line:  #1f4a72;
-  --success-line: #1e4630;
-  --warning-line: #4a3418;
-  --danger-line:  #4d2422;
+  --accent-line:  #3174b5;
+  --success-line: #266e44;
+  --warning-line: #87581d;
+  --dirty-line:   #943947;
+  --danger-line:  #85332f;
 
   --contrast-bg: #f5f5f7;
   --contrast-text: #1c1c1e;
@@ -126,9 +135,13 @@
   --glass-bg: rgba(28, 28, 30, .92);
   --tooltip-bg: rgba(58, 58, 60, .96);
   --scrim: rgba(0, 0, 0, .6);
-  --past-bg: #2a2a2d;
-  --past-border: #3a3a3d;
-  --danger-tint-alt: #3a1917;
+  --past-bg: #363840;
+  --past-border: #555864;
+  --past-text: #d8dae2;
+  --dep-bg: #606573;
+  --dep-bg-hover: #7a8090;
+  --dep-border: #606573;
+  --danger-tint-alt: #56211e;
 
   --accent-soft: rgba(10, 132, 255, .22);
   --success-soft: rgba(48, 209, 88, .18);
@@ -138,6 +151,7 @@
   --success-wash-b: rgba(48, 209, 88, .05);
   --warning-soft: rgba(255, 159, 10, .18);
   --warning-soft-2: rgba(255, 159, 10, .3);
+  --dirty-soft: rgba(255, 92, 102, .22);
   --segment-bg: rgba(120, 120, 128, .24);
   --focus-ring: 0 0 0 3.5px rgba(10, 132, 255, .32);
 
@@ -1060,7 +1074,7 @@ textarea.input { height: auto; padding: 12px 14px; resize: vertical; }
 .legend span { display: inline-flex; align-items: center; gap: 6px; }
 .legend i { width: 11px; height: 11px; border-radius: 3.5px; border: 1px solid transparent; }
 .legend .lg-clean    { background: var(--success-tint); border-color: var(--success-line); }
-.legend .lg-dirty    { background: var(--warning-tint); border-color: var(--warning-line); }
+.legend .lg-dirty    { background: var(--dirty-tint); border-color: var(--dirty-line); }
 .legend .lg-occupied { background: var(--accent-tint);  border-color: var(--accent-line); }
 .legend .lg-maint    { background: var(--danger-tint);  border-color: var(--danger-line); }
 
@@ -1080,7 +1094,7 @@ textarea.input { height: auto; padding: 12px 14px; resize: vertical; }
 .room-no { font-size: 15px; font-weight: 600; letter-spacing: .01em; }
 .room-meta { font-size: 11.5px; line-height: 1.3; opacity: .9; }
 .room-clean    { background: var(--success-tint); border-color: var(--success-line); color: var(--success-deep); }
-.room-dirty    { background: var(--warning-tint); border-color: var(--warning-line); color: var(--warning-deep); }
+.room-dirty    { background: var(--dirty-tint); border-color: var(--dirty-line); color: var(--dirty-deep); }
 .room-occupied { background: var(--accent-tint);  border-color: var(--accent-line); color: var(--accent-deep); }
 .room-maint    { background: var(--danger-tint);  border-color: var(--danger-line); color: var(--danger-deep); }
 
@@ -1125,15 +1139,19 @@ textarea.input { height: auto; padding: 12px 14px; resize: vertical; }
   border-radius: 0 0 var(--radius-card) var(--radius-card);
   background: var(--bg); box-shadow: var(--shadow-card);
 }
-/* 列宽用 minmax：窄屏保持 88px（横向滚动），宽屏由 1fr 均分填满主区不留白条。
+/* 列宽用 minmax：左侧拆为「房型列(--cal-type-w) + 房号列(--cal-num-w)」双冻结列，
+   取消占纵向高度的横向房型分组条，一屏可展示更多房间。
    --cal-days 由 .cal-board 按当前自定义时间范围注入（缺省 14）；
    container-type 让 --cal-cell 能取到 .cal 实际宽度（存根缩进等 calc 依赖它） */
 .cal {
-  min-width: calc(150px + var(--cal-days, 14) * 88px);
+  --cal-type-w: 96px;
+  --cal-num-w: 78px;
+  --cal-left-w: calc(var(--cal-type-w) + var(--cal-num-w));
+  min-width: calc(var(--cal-left-w) + var(--cal-days, 14) * 88px);
   container-type: inline-size;
-  --cal-cell: calc((100cqw - 150px) / var(--cal-days, 14));
+  --cal-cell: calc((100cqw - var(--cal-left-w)) / var(--cal-days, 14));
 }
-.cal-row { display: grid; grid-template-columns: 150px repeat(var(--cal-days, 14), minmax(88px, 1fr)); }
+.cal-row { display: grid; grid-template-columns: var(--cal-left-w) repeat(var(--cal-days, 14), minmax(88px, 1fr)); }
 /* 表头行本身不再 sticky（已经由外层 .cal-head-wrap 承担固定），只保留底色与下边框 */
 .cal-head { background: var(--bg); border-bottom: 1px solid var(--hairline-soft); }
 /* 左上角「日期区间」格：表头横滚位移由 JS 整体平移后，它再做反向补偿钉在左缘
@@ -1267,75 +1285,140 @@ textarea.input { height: auto; padding: 12px 14px; resize: vertical; }
   cursor: pointer; transition: background var(--dur) var(--ease);
 }
 .guest-hist-btn:hover { background: var(--row-hover); }
-.cal-h { padding: 9px 6px 8px; text-align: center; border-right: 1px solid var(--hairline-soft); display: flex; flex-direction: column; gap: 1px; justify-content: center; }
+.cal-h {
+  padding: 11px 6px; text-align: center; border-right: 1px solid var(--hairline-soft);
+  display: flex; flex-direction: row; align-items: baseline; justify-content: center; gap: 5px;
+}
 .cal-h:last-child { border-right: 0; }
-.cal-h .dt { font-size: 13.5px; font-weight: 600; }
-.cal-h .wk { font-size: 11px; color: var(--text-tertiary); }
-.cal-h.wknd .dt, .cal-h.wknd .wk { color: var(--warning-deep); }
-.cal-h.today { background: var(--accent-tint); }
-.cal-h.today .dt, .cal-h.today .wk { color: var(--accent-deep); }
-.cal-remain { border-bottom: 1px solid var(--hairline-soft); background: var(--row-hover); }
-.cal-remain .rl {
-  position: sticky; left: 0; z-index: 2; background: var(--bg);
-  padding: 8px 14px; font-size: 12px; color: var(--text-tertiary);
-  border-right: 1px solid var(--hairline-soft); display: flex; align-items: center;
+.cal-h .dt { font-size: 13.5px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.cal-h .wk { font-size: 12px; color: var(--text-tertiary); }
+.cal-h.wknd .dt, .cal-h.wknd .wk { color: #e04f26; }
+:root[data-theme="dark"] .cal-h.wknd .dt, :root[data-theme="dark"] .cal-h.wknd .wk { color: #ff8b66; }
+.cal-h.today { background: var(--accent-soft); }
+.cal-h.today .dt, .cal-h.today .wk { color: var(--accent); font-weight: 600; }
+.cal-remain { border-bottom: 1px solid var(--hairline); background: var(--row-hover); min-height: 31px; }
+.cal-remain-left {
+  position: sticky; left: 0; z-index: 3; background: var(--bg);
+  display: grid; grid-template-columns: var(--cal-type-w) var(--cal-num-w);
+  border-right: 1px solid var(--hairline-soft);
 }
-.cal-remain .rc { text-align: center; font-size: 12px; color: var(--text-secondary); border-right: 1px solid var(--hairline-soft); display: flex; align-items: center; justify-content: center; }
+.cal-remain-left .rl-type,
+.cal-remain-left .rl-num {
+  display: flex; align-items: center; justify-content: center;
+  font-size: 12px; font-weight: 500; color: var(--text-secondary);
+}
+.cal-remain-left .rl-type { border-right: 1px solid var(--hairline-soft); }
+.cal-remain .rc {
+  text-align: center; font-size: 12px; color: var(--text-secondary);
+  border-right: 1px solid var(--hairline-soft);
+  display: flex; align-items: center; justify-content: center;
+  font-variant-numeric: tabular-nums;
+}
 .cal-remain .rc:last-child { border-right: 0; }
-.cal-remain .rc b { color: var(--text-primary); font-weight: 600; margin-right: 2px; }
-.cal-group {
-  grid-column: 1 / -1; padding: 7px 14px; background: var(--bg-secondary);
-  border-bottom: 1px solid var(--hairline-soft); font-size: 12.5px; font-weight: 600;
-  color: var(--text-secondary); display: flex; justify-content: space-between; align-items: center;
+.cal-remain .rc b { color: var(--text-primary); font-weight: 600; margin: 0 1px; }
+
+/* 房型纵向分组：最左侧固定房型列 + 右侧所有该房型房间行（替代原横向分组条，省出大量纵向空间） */
+.cal-type-group {
+  display: flex; align-items: stretch;
+  border-bottom: 1px solid var(--hairline);
 }
-.cal-group-lbl { position: sticky; left: 14px; }
-.cal-group .c { font-weight: 400; color: var(--text-tertiary); }
+.cal-type-group:last-child { border-bottom: 0; }
+.cal-type-col {
+  width: var(--cal-type-w); flex-shrink: 0;
+  position: sticky; left: 0; z-index: 3;
+  background: var(--bg);
+  border-right: 1px solid var(--hairline-soft);
+  padding: 6px 8px;
+  display: flex; align-items: center; justify-content: center; text-align: center;
+  user-select: none;
+}
+.cal-type-name {
+  font-size: 13px; font-weight: 500; line-height: 1.35; color: var(--text-primary);
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+  overflow: hidden; word-break: break-all;
+}
+.cal-type-rows { flex: 1; min-width: 0; }
+
 .cal-room {
-  border-bottom: 1px solid var(--hairline-soft); min-height: 52px;
+  grid-template-columns: var(--cal-num-w) repeat(var(--cal-days, 14), minmax(88px, 1fr));
+  border-bottom: 1px solid var(--hairline-soft); min-height: 48px;
   /* 竖向列线跟随实际列宽（宽屏 1fr 拉伸），否则线条与列错位 */
   background-image: linear-gradient(to right, var(--hairline-soft) 0 1px, transparent 1px);
-  background-size: calc((100% - 150px) / var(--cal-days, 14)) 100%;
-  background-position: 150px 0;
+  background-size: calc((100% - var(--cal-num-w)) / var(--cal-days, 14)) 100%;
+  background-position: var(--cal-num-w) 0;
   background-repeat: repeat-x;
 }
-.cal-room.drag-over { background-color: var(--accent-tint); }
+.cal-room.drag-over { background-color: var(--accent-soft); }
 .cal-room:last-child { border-bottom: 0; }
 .cal-lab {
-  grid-column: 1; grid-row: 1; position: sticky; left: 0; z-index: 2;
+  grid-column: 1; grid-row: 1; position: sticky; left: var(--cal-type-w); z-index: 2;
   background: var(--bg); border-right: 1px solid var(--hairline-soft);
-  display: flex; align-items: center; justify-content: center; gap: 5px;
-  /* 左右同宽内边距：房态小按钮悬浮于内边距区不占布局，房号保持水平居中 */
-  padding: 0 36px;
-  font-size: 14.5px; font-weight: 600; color: var(--text-primary);
+  display: flex; align-items: center; justify-content: center;
+  padding: 0 6px;
+  font-size: 14px; font-weight: 600; color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+  user-select: none;
 }
-/* 脏房 / 维修房的房号着色（设净后自动恢复常态色） */
-.cal-lab.dirty { color: var(--warning-deep); background: var(--warning-tint); }
-.cal-lab.maint { color: var(--danger-deep); background: var(--danger-tint); }
-/* 日历房号旁「设净」小按钮：空脏/维修房一键转净（点击不触发行开单）
-   绝对定位到标签右侧，避免挤压房号导致各行房号不对齐 */
-.cal-setclean {
-  position: absolute; right: 7px; top: 50%; transform: translateY(-50%);
-  border: 0; cursor: pointer; font-size: 10.5px; font-weight: 600;
-  color: var(--success-deep); background: var(--success-soft);
-  border-radius: 100px; padding: 2px 7px; line-height: 1.4;
-  transition: background var(--dur) var(--ease), transform var(--dur) var(--ease);
+.cal-room-no { transition: transform .16s var(--ease); }
+.cal-lab.has-toggle:hover .cal-room-no,
+.cal-lab.has-toggle:focus-within .cal-room-no { transform: translateY(-7px); }
+/* 脏房 / 维修房的房号着色（偏玫红，与橙色未来预订彻底区分；设净后自动恢复常态色） */
+.cal-lab.dirty { color: var(--dirty-deep); background: var(--dirty-tint); border-right-color: var(--dirty-line); }
+.cal-lab.maint { color: var(--danger-deep); background: var(--danger-tint); border-right-color: var(--danger-line); }
+/* 脏房右下角常驻扫把图标：窄房号列下默认简洁呈现，悬停切换为居中「设净」按钮 */
+.cal-dirty-ico {
+  position: absolute; right: 4px; bottom: 3px;
+  color: var(--dirty-deep); opacity: .88; pointer-events: none;
+  display: flex; align-items: center; justify-content: center;
+  transition: opacity .15s var(--ease);
 }
-.cal-setclean:hover { background: var(--success-soft-2); }
-.cal-setclean:active { transform: translateY(-50%) scale(.94); }
-/* 净房房号旁「设脏」小按钮：与「设净」同侧（房号右侧），橙色系 */
+.cal-lab.dirty:hover .cal-dirty-ico,
+.cal-lab.dirty:focus-within .cal-dirty-ico { opacity: 0; }
+/* 房号格底缘悬浮「设净 / 设脏」小按钮：悬停（或聚焦）显现，净房常态无干扰、一键可达 */
+.cal-setclean,
 .cal-setdirty {
-  position: absolute; right: 7px; top: 50%; transform: translateY(-50%);
-  border: 0; cursor: pointer; font-size: 10.5px; font-weight: 600;
-  color: var(--warning-deep); background: var(--warning-soft);
-  border-radius: 100px; padding: 2px 7px; line-height: 1.4;
-  transition: background var(--dur) var(--ease), transform var(--dur) var(--ease);
+  position: absolute; left: 50%; bottom: 3px; transform: translateX(-50%);
+  cursor: pointer; font-size: 10px; font-weight: 600;
+  border-radius: 100px; padding: 1px 7px; line-height: 1.35; white-space: nowrap;
+  opacity: 0; pointer-events: none;
+  transition: opacity .15s var(--ease), background var(--dur) var(--ease), border-color var(--dur) var(--ease), transform var(--dur) var(--ease);
 }
-.cal-setdirty:hover { background: var(--warning-soft-2); }
-.cal-setdirty:active { transform: translateY(-50%) scale(.94); }
-@media (prefers-reduced-motion: reduce) { .cal-setclean:active, .cal-setdirty:active { transform: translateY(-50%); } }
+.cal-lab:hover .cal-setclean,
+.cal-lab:focus-within .cal-setclean,
+.cal-lab:hover .cal-setdirty,
+.cal-lab:focus-within .cal-setdirty {
+  opacity: 1; pointer-events: auto;
+}
+@media (hover: none) {
+  .cal-lab.has-toggle .cal-room-no { transform: translateY(-7px); }
+  .cal-lab.dirty .cal-dirty-ico { opacity: 0; }
+  .cal-setclean, .cal-setdirty { opacity: 1; pointer-events: auto; }
+}
+.cal-setclean {
+  border: 1px solid var(--success-line);
+  color: var(--success-deep); background: var(--success-tint);
+}
+.cal-setclean:hover {
+  border-color: var(--success);
+  background: linear-gradient(var(--success-soft), var(--success-soft)), var(--success-tint);
+}
+.cal-setclean:active { transform: translateX(-50%) scale(.94); }
+.cal-setdirty {
+  border: 1px solid var(--dirty-line);
+  color: var(--dirty-deep); background: var(--dirty-tint);
+}
+.cal-setdirty:hover {
+  border-color: var(--dirty);
+  background: linear-gradient(var(--dirty-soft), var(--dirty-soft)), var(--dirty-tint);
+}
+.cal-setdirty:active { transform: translateX(-50%) scale(.94); }
+@media (prefers-reduced-motion: reduce) {
+  .cal-room-no { transition: none; }
+  .cal-setclean:active, .cal-setdirty:active { transform: translateX(-50%); }
+}
 .cal-block {
   grid-row: 1; align-self: center; z-index: 1;
-  height: 42px; margin: 0 3px; border-radius: 9px; padding: 5px 8px 5px 13px;
+  height: 42px; margin: 0 2.5px; border-radius: 5px; padding: 4px 7px 4px 11px;
   position: relative; overflow: hidden; cursor: grab;
   display: flex; flex-direction: column; justify-content: center; gap: 1px;
   border: 1px solid transparent;
@@ -1347,12 +1430,14 @@ textarea.input { height: auto; padding: 12px 14px; resize: vertical; }
    避免 transform+transition 造成的跟随延迟与松手回弹动画 */
 .cal-block:not(:active):hover { box-shadow: var(--shadow-block); z-index: 2; }
 .cal-block:active { cursor: grabbing; }
-.cal-block::before { content: ''; position: absolute; left: 0; top: 0; bottom: 0; width: 5px; background: var(--src, var(--text-tertiary)); }
-.cal-block .g { font-size: 12.5px; font-weight: 600; line-height: 1.2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.cal-block .s { font-size: 10.5px; line-height: 1.2; opacity: .78; white-space: nowrap; }
-.cal-block.stay { background: var(--accent-tint); border-color: var(--accent-line); color: var(--accent-deep); }
-.cal-block.future { background: var(--warning-tint); border-color: var(--warning-line); color: var(--warning-deep); }
-.cal-block.past { background: var(--past-bg); border-color: var(--past-border); color: var(--text-secondary); }
+.cal-block::before { content: ''; position: absolute; left: 0; top: 0; bottom: 0; width: 4px; background: var(--src, var(--text-tertiary)); }
+.cal-block .g { font-size: 12.5px; font-weight: 600; line-height: 1.25; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cal-block .s { font-size: 11px; line-height: 1.2; opacity: .88; white-space: nowrap; }
+.cal-block.stay { background: var(--accent-tint); border-color: var(--accent-line); color: #0c2847; }
+.cal-block.future { background: var(--warning-tint); border-color: var(--warning-line); color: #4a2300; }
+.cal-block.past { background: var(--past-bg); border-color: var(--past-border); color: var(--past-text); }
+:root[data-theme="dark"] .cal-block.stay { color: #d9eeff; }
+:root[data-theme="dark"] .cal-block.future { color: #ffe5bc; }
 /* ── 钟点房到时（超时）态：整块换红 + 钟表换闹钟 + 轻脉冲 ──────────
    未来抵店已是 warning 橙，超时必须用 danger 红系区分；欠/超徽章与迷你退房
    角标共存不动（实色徽章在红 tint 上对比度足够）。动效仅 opacity 呼吸一处，
@@ -1439,16 +1524,16 @@ textarea.input { height: auto; padding: 12px 14px; resize: vertical; }
    z 高于方块。同列有真方块时加 .yield 让位到右下角——欠/超徽章钉在方块右上角，不能被盖住 */
 .cal-dep {
   grid-row: 1; align-self: start; justify-self: end;
-  height: 22px; width: 30px; margin: 3px 6px 0 0; padding: 0;
-  border: 1px solid var(--text-secondary); border-radius: 6px;
-  background: var(--bg); cursor: pointer;
+  height: 20px; width: 24px; margin: 4px 5px 0 0; padding: 0;
+  border: 1px solid var(--dep-border); border-radius: 4px;
+  background: var(--dep-bg); cursor: pointer;
   display: flex; align-items: center; justify-content: center;
-  color: var(--text-secondary);
-  z-index: 2; transition: border-color var(--dur) var(--ease), color var(--dur) var(--ease);
+  color: #ffffff;
+  z-index: 2; transition: background var(--dur) var(--ease), border-color var(--dur) var(--ease);
 }
-.cal-dep svg { display: block; width: 16px; height: 16px; }
-.cal-dep:hover { border-color: var(--text-primary); color: var(--text-primary); }
-.cal-dep.yield { align-self: end; margin: 0 6px 3px 0; }
+.cal-dep svg { display: block; width: 14px; height: 14px; }
+.cal-dep:hover { background: var(--dep-bg-hover); border-color: var(--dep-bg-hover); color: #ffffff; }
+.cal-dep.yield { align-self: end; margin: 0 5px 4px 0; }
 /* 同列是「在住钟点房」：右上角被时钟占住、「欠/超」钉在时钟左侧，退房角标只能落到右下角。
    但 86px 窄格里第二行文案正好在右下——角标沿用整尺寸会把省略号盖住，故缩成 18px 小角标
    （左侧 5px 来源色条 + 13px 内边距本就是死区，塞得下） */

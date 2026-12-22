@@ -29,16 +29,25 @@ def _parse_iso_date(raw: str, label: str = "日期") -> date:
         raise HTTPException(400, f"{label}格式应为 YYYY-MM-DD")
 
 
-def _hourly_rate_for(db: Session, rt: RoomType, hours: int) -> float:
-    """钟点默认每小时单价：hours 精确命中的档位总价 ÷ 小时数；未命中回落最大档折合单价。"""
+def _hourly_default_for(db: Session, rt: RoomType, hours: int) -> tuple[float, float]:
+    """钟点默认 (每小时单价, 整单总价)：精确命中档位时保留档位原总价不丢分，未命中回落最大档折合单价。"""
     tiers = db.query(HourlyRate).filter(HourlyRate.room_type_id == rt.id).order_by(HourlyRate.hours).all()
     exact = next((x for x in tiers if x.hours == hours), None)
     if exact:
-        return money(exact.price / exact.hours)
+        return money(exact.price / exact.hours), money(exact.price)
     if tiers:
         ref = tiers[-1]
-        return money(ref.price / ref.hours)
-    return 0
+        rate = money(ref.price / ref.hours)
+        return rate, money(rate * hours)
+    return 0.0, 0.0
+
+
+def _room_charge_desc(prefix: str, stay_type: str, units: int, rate: float, amount: float) -> str:
+    """房费账目说明：可由单价精确还原时沿用「N 晚/小时 × ¥单价」，整单总价除不尽时直显「共 ¥总额」。"""
+    unit = "小时" if stay_type == "hourly" else "晚"
+    if abs(amount - money(units * rate)) < 0.005:
+        return f"{prefix} · {units} {unit} × ¥{fmt_money(rate)}"
+    return f"{prefix} · {units} {unit} · 共 ¥{fmt_money(amount)}"
 
 
 def _remark_suffix(remark: str) -> str:
@@ -106,12 +115,12 @@ def gen_code(db: Session, check_in: date) -> str:
         n += 1
 
 
-def recalc_room_charge(db: Session, r: Reservation) -> None:
+def recalc_room_charge(db: Session, r: Reservation, *, total_override: float | None = None) -> None:
     """按当前房价与住期重算房费账目，并把多条房费行收拢为一条。
 
     连住合并（自动并入 / 手动 merge-chain）与延住都会让一笔订单挂多条 room_charge：
     拖动改期或编辑总额若只重算首条，会与追加行叠加产生双重计费（旧已知边界）。
-    这里按「新 rate × 晚数/小时数」重写首条并删除其余房费行——改期后的整单房费
+    这里按「total_override 或新 rate × 晚数/小时数」重写首条并删除其余房费行——改期后的整单房费
     只有一条按新口径计的账目；杂费（category='other'）与收款不受影响。"""
     fees = (db.query(FolioItem)
             .filter(FolioItem.reservation_id == r.id, FolioItem.category == "room_charge")
@@ -121,12 +130,14 @@ def recalc_room_charge(db: Session, r: Reservation) -> None:
         return
     first, extra = fees[0], fees[1:]
     if r.stay_type == "hourly":
-        first.amount = money(r.hours * r.rate)
-        first.description = f"钟点房费 · {r.hours} 小时 × ¥{fmt_money(r.rate)}"
+        amount = money(total_override) if total_override is not None else money(r.hours * r.rate)
+        first.amount = amount
+        first.description = _room_charge_desc("钟点房费", "hourly", r.hours, r.rate, amount)
     else:
         nights = (r.check_out - r.check_in).days
-        first.amount = money(nights * r.rate)
-        first.description = f"房费 · {nights} 晚 × ¥{fmt_money(r.rate)}"
+        amount = money(total_override) if total_override is not None else money(nights * r.rate)
+        first.amount = amount
+        first.description = _room_charge_desc("房费", "normal", nights, r.rate, amount)
     for x in extra:
         db.delete(x)
 
@@ -254,10 +265,11 @@ def join_chain_target(db: Session, *, hotel_id: int, guest_id: int,
 
 
 def absorb_into_chain(db: Session, target: Reservation, body: ReservationBody,
-                      rate: float, nights: int, user: User) -> Reservation:
+                      rate: float, nights: int, user: User, *,
+                      amount_override: float | None = None) -> Reservation:
     """把本次开单并入连住目标订单：扩展住期 + 追加一条房费行（原房费行不动）。
 
-    价格口径：新晚数按本单自己的 rate 追加「续住房费 · N 晚 × ¥X」，不篡改已开价格
+    价格口径：新晚数按本单自己的 rate（或 total_amount 原值）追加「续住房费」，不篡改已开价格
     （相邻两晚房价不同也照并，整单应收 = 两段相加）。
     已入住的订单按延住口径写「延住房费」，状态与房态都不动。"""
     appending = target.check_out == body.check_in      # True=接在后面（续住）
@@ -268,10 +280,10 @@ def absorb_into_chain(db: Session, target: Reservation, body: ReservationBody,
         # 只可能是「接在前面」（补开更早的一晚）——join_chain_target 已排除在住单的前插
         target.check_in = body.check_in
     desc_prefix = "延住房费" if was_checked_in else "续住房费"
-    amount = money(nights * rate)
+    amount = money(amount_override) if amount_override is not None else money(nights * rate)
     db.add(FolioItem(hotel_id=target.hotel_id, reservation_id=target.id,
                      category="room_charge",
-                     description=f"{desc_prefix} · {nights} 晚 × ¥{fmt_money(rate)}",
+                     description=_room_charge_desc(desc_prefix, "normal", nights, rate, amount),
                      amount=amount, created_by=user.id))
     target.notes = _notes_append(target.notes, body.notes)
     db.flush()
@@ -405,6 +417,8 @@ def create_reservation(body: ReservationBody, hotel_id: int | None = None,
         raise HTTPException(400, "离店日期必须晚于入住日期")
     if body.rate is not None and body.rate < 0:
         raise HTTPException(400, "房价不能为负数")
+    if body.total_amount is not None and body.total_amount < 0:
+        raise HTTPException(400, "房费总价不能为负数")
 
     # 钟点房：占用整日（check_out = check_in + 1，沿用半开区间冲突判断），按时长计价
     if body.stay_type == "hourly":
@@ -452,12 +466,25 @@ def create_reservation(body: ReservationBody, hotel_id: int | None = None,
         tiers = db.query(HourlyRate).filter(HourlyRate.room_type_id == rt.id).all() if rt else []
         if not tiers:
             raise HTTPException(400, f"房型「{rt.name if rt else ''}」未配置钟点价，不能按钟点房售卖，请先在设置 → 房型 中配置")
-        if body.rate is None:
-            # 默认价：hours 精确命中的档位总价 ÷ 小时数（rate 语义 = 每小时单价，账目口径不变）；
-            # 未命中档位（如自定义 5 小时）回落最大档折合单价
-            rate = _hourly_rate_for(db, rt, hours)
+        if body.total_amount is not None:
+            if body.total_amount <= 0:
+                raise HTTPException(400, "请设置钟点房价")
+            fee_amount = money(body.total_amount)
+            rate = money(fee_amount / hours)
+        elif body.rate is None:
+            # 默认价：hours 精确命中档位时直接保留档位整单原价（避免如 3h ¥80 先除后乘变 ¥80.01）；
+            # 未命中档位回落最大档折合单价
+            rate, fee_amount = _hourly_default_for(db, rt, hours)
         elif rate <= 0:
             raise HTTPException(400, "请设置钟点房价")
+        else:
+            fee_amount = money(hours * rate)
+    else:
+        if body.total_amount is not None:
+            fee_amount = money(body.total_amount)
+            rate = money(fee_amount / nights)
+        else:
+            fee_amount = money(nights * rate)
 
     if body.channel_id:
         ch = db.get(Channel, body.channel_id)
@@ -497,7 +524,7 @@ def create_reservation(body: ReservationBody, hotel_id: int | None = None,
             room_id=room.id if room else None, room_type_id=room_type_id,
             check_in=check_in, check_out=check_out)
         if target is not None:
-            absorb_into_chain(db, target, body, rate, nights, user)
+            absorb_into_chain(db, target, body, rate, nights, user, amount_override=fee_amount)
             if _write_deposit(target):
                 log_op(db, hid, user, "reservation_extend", "reservation", target.id,
                        f"连住并入收预收款 ¥{fmt_money(deposit_amt)}（{_remark_suffix(deposit_remark).lstrip(' ·')}）")
@@ -529,13 +556,11 @@ def create_reservation(body: ReservationBody, hotel_id: int | None = None,
     )
     db.add(r)
     db.flush()
-    # 预生成房费账目（在住挂账可见）
+    # 预生成房费账目（在住挂账可见；整单总价优先按原值入账避免除不尽丢 1 分）
     if body.stay_type == "hourly":
-        fee_desc = f"钟点房费 · {hours} 小时 × ¥{fmt_money(rate)}"
-        fee_amount = money(hours * rate)
+        fee_desc = _room_charge_desc("钟点房费", "hourly", hours, rate, fee_amount)
     else:
-        fee_desc = f"房费 · {nights} 晚 × ¥{fmt_money(rate)}"
-        fee_amount = money(nights * rate)
+        fee_desc = _room_charge_desc("房费", "normal", nights, rate, fee_amount)
     db.add(FolioItem(
         hotel_id=hid, reservation_id=r.id, category="room_charge",
         description=fee_desc,
@@ -563,6 +588,8 @@ def move_reservation(res_id: int, body: ReservationPatch,
         raise HTTPException(400, "当前状态不可调整（仅待确认 / 已确认 / 在住可拖动）")
     if body.rate is not None and body.rate < 0:
         raise HTTPException(400, "房价不能为负数")
+    if body.total_amount is not None and body.total_amount < 0:
+        raise HTTPException(400, "房价不能为负数")
     if r.stay_type == "hourly" and (body.check_in or body.check_out):
         raise HTTPException(400, "钟点房预订不可拖动改期（占整日固定），如需调整请延住或重新开单")
 
@@ -577,7 +604,14 @@ def move_reservation(res_id: int, body: ReservationPatch,
 
     old_room = db.get(Room, r.room_id) if r.room_id else None
     span_changed = (cin, cout) != (r.check_in, r.check_out)
-    rate_changed = body.rate is not None and body.rate != r.rate
+    units = r.hours if r.stay_type == "hourly" else (cout - cin).days
+    old_rc_total = room_charge_total_of(db, r.id)
+    if body.total_amount is not None:
+        new_rate = money(body.total_amount / max(1, units))
+        rate_changed = abs(body.total_amount - old_rc_total) >= 0.005 or new_rate != r.rate
+    else:
+        new_rate = body.rate
+        rate_changed = body.rate is not None and body.rate != r.rate
 
     if body.room_id is not None or r.room_id is not None:
         new_room_id = body.room_id if body.room_id is not None else r.room_id
@@ -614,11 +648,11 @@ def move_reservation(res_id: int, body: ReservationPatch,
 
     r.check_in = cin
     r.check_out = cout
-    if rate_changed:
-        r.rate = body.rate
+    if rate_changed and new_rate is not None:
+        r.rate = new_rate
 
     if span_changed or rate_changed:
-        recalc_room_charge(db, r)
+        recalc_room_charge(db, r, total_override=body.total_amount)
 
     guest = db.get(Guest, r.guest_id)
     changes: list[str] = []
@@ -635,7 +669,10 @@ def move_reservation(res_id: int, body: ReservationPatch,
     if span_changed:
         detail.append(f"{cin:%m/%d}–{cout:%m/%d}")
     if rate_changed:
-        detail.append(f"房价 ¥{fmt_money(body.rate)}/晚")
+        if body.total_amount is not None:
+            detail.append(f"房费总价 ¥{fmt_money(body.total_amount)}")
+        else:
+            detail.append(f"房价 ¥{fmt_money(body.rate)}/晚")
     detail.extend(changes)
     log_op(db, r.hotel_id, user, "reservation_move", "reservation", r.id,
            f"编辑预订 {r.code}（{guest.name if guest else ''}）：{' · '.join(detail) or '无变化'}")
@@ -834,12 +871,23 @@ def edit_registration(res_id: int, body: RegistrationBody,
 
     if body.rate is not None and body.rate < 0:
         raise HTTPException(400, "房价不能为负数")
-    rate_changed = body.rate is not None and body.rate != r.rate
-    if rate_changed:
-        changes.append(f"房价 ¥{fmt_money(r.rate)}→¥{fmt_money(body.rate)}")
-        r.rate = body.rate
+    if body.total_amount is not None and body.total_amount < 0:
+        raise HTTPException(400, "房价不能为负数")
+    if body.total_amount is not None:
+        units = r.hours if r.stay_type == "hourly" else (r.check_out - r.check_in).days
+        old_rc_total = room_charge_total_of(db, r.id)
+        new_rate = money(body.total_amount / max(1, units))
+        rate_changed = abs(body.total_amount - old_rc_total) >= 0.005 or new_rate != r.rate
+        if rate_changed:
+            changes.append(f"房费 ¥{fmt_money(old_rc_total)}→¥{fmt_money(body.total_amount)}")
+            r.rate = new_rate
+    else:
+        rate_changed = body.rate is not None and body.rate != r.rate
+        if rate_changed:
+            changes.append(f"房价 ¥{fmt_money(r.rate)}→¥{fmt_money(body.rate)}")
+            r.rate = body.rate
     if rate_changed or nights_changed:
-        recalc_room_charge(db, r)
+        recalc_room_charge(db, r, total_override=body.total_amount)
 
     apply_channel_and_notes_changes(db, r, body.channel_id, body.notes, changes)
 
@@ -1065,6 +1113,8 @@ def extend_reservation(res_id: int, body: ExtendBody,
         raise HTTPException(400, "仅「在住」预订可延住")
     if body.nights < 0 or body.hours < 0:
         raise HTTPException(400, "延住晚数/小时数不能为负")
+    if body.total_amount is not None and body.total_amount < 0:
+        raise HTTPException(400, "延住价格不能为负数")
     rate = body.rate if body.rate is not None else r.rate
     if rate < 0:
         raise HTTPException(400, "延住价格不能为负数")
@@ -1076,8 +1126,12 @@ def extend_reservation(res_id: int, body: ExtendBody,
         if new_hours > 12:
             raise HTTPException(400, "钟点房时长累计不可超过 12 小时")
         r.hours = new_hours
-        amount = money(body.hours * rate)
-        desc = f"延住房费 · {body.hours} 小时 × ¥{fmt_money(rate)}"
+        if body.total_amount is not None:
+            amount = money(body.total_amount)
+            rate = money(amount / body.hours)
+        else:
+            amount = money(body.hours * rate)
+        desc = _room_charge_desc("延住房费", "hourly", body.hours, rate, amount)
     else:
         if body.hours:
             raise HTTPException(400, "仅钟点房可按小时延住")
@@ -1092,8 +1146,12 @@ def extend_reservation(res_id: int, body: ExtendBody,
                 room = db.get(Room, r.room_id)
                 raise HTTPException(409, f"{room.room_number if room else '客房'} 延住时段已被其他预订占用")
         r.check_out = new_out
-        amount = money(body.nights * rate)
-        desc = f"延住房费 · {body.nights} 晚 × ¥{fmt_money(rate)}"
+        if body.total_amount is not None:
+            amount = money(body.total_amount)
+            rate = money(amount / body.nights)
+        else:
+            amount = money(body.nights * rate)
+        desc = _room_charge_desc("延住房费", "normal", body.nights, rate, amount)
 
     db.add(FolioItem(hotel_id=r.hotel_id, reservation_id=r.id,
                      category="room_charge", description=desc,

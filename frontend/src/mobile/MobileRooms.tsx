@@ -195,7 +195,7 @@ export default function MobileRooms() {
   const bookMut = useMutation({
     mutationFn: async (p: {
       guest_name: string; guest_phone: string; channel_id: number | null; notes: string
-      lines: { room_id: number; check_in: string; check_out: string; rate: number; nights: number; stay_type: 'normal' | 'hourly'; hours: number }[]
+      lines: { room_id: number; check_in: string; check_out: string; rate: number; total_amount: number; nights: number; stay_type: 'normal' | 'hourly'; hours: number }[]
       deposit?: { amount: number; method: string; remark: string }
     }) => {
       const created: Reservation[] = []
@@ -206,7 +206,7 @@ export default function MobileRooms() {
             guest_name: p.guest_name, guest_phone: p.guest_phone,
             room_id: l.room_id, check_in: l.check_in, check_out: l.check_out,
             channel_id: p.channel_id, notes: p.notes,
-            stay_type: l.stay_type, hours: l.hours, rate: l.rate,
+            stay_type: l.stay_type, hours: l.hours, rate: l.rate, total_amount: l.total_amount,
             ...(i === 0 && p.deposit ? {
               deposit_amount: p.deposit.amount, deposit_method: p.deposit.method, deposit_remark: p.deposit.remark,
             } : {}),
@@ -256,7 +256,7 @@ export default function MobileRooms() {
   })
 
   const extendMut = useMutation({
-    mutationFn: (p: { id: number; body: { nights: number; hours: number; rate: number } }) =>
+    mutationFn: (p: { id: number; body: { nights: number; hours: number; rate: number; total_amount?: number } }) =>
       api.post(`/api/reservations/${p.id}/extend`, p.body),
     onSuccess: (_d, p) => {
       toast(p.body.hours > 0 ? `已延住 ${p.body.hours} 小时` : `已延住 ${p.body.nights} 晚`)
@@ -964,7 +964,7 @@ export default function MobileRooms() {
             {([
               ['all', `全部 ${allRooms.length}`, ''],
               ['vacant_clean', `空净 ${allRooms.filter(r => r.status === 'vacant_clean').length}`, 'var(--success)'],
-              ['vacant_dirty', `空脏 ${allRooms.filter(r => r.status === 'vacant_dirty').length}`, 'var(--warning)'],
+              ['vacant_dirty', `空脏 ${allRooms.filter(r => r.status === 'vacant_dirty').length}`, 'var(--dirty)'],
               ['occupied', `在住 ${allRooms.filter(r => r.status === 'occupied').length}`, 'var(--accent)'],
             ] as const).map(([k, lbl, dot]) => (
               <button
@@ -1033,7 +1033,7 @@ export default function MobileRooms() {
         title={quickRoom ? `${quickRoom.number} · ${quickRoom.room_type_name}` : ''}
         sub={quickRoom ? `${quickRoom.floor}F · 基准价 ${fmtShort(quickRoom.base_price)}/晚` : ''}
         headExtra={quickRoom ? (
-          <Badge color={quickRoom.status === 'vacant_clean' ? 'green' : quickRoom.status === 'vacant_dirty' ? 'orange' : quickRoom.status === 'occupied' ? 'blue' : 'red'}>
+          <Badge color={quickRoom.status === 'vacant_clean' ? 'green' : quickRoom.status === 'vacant_dirty' ? 'red' : quickRoom.status === 'occupied' ? 'blue' : 'red'}>
             {ROOM_STATUS_LABEL[quickRoom.status] ?? quickRoom.status}
           </Badge>
         ) : undefined}
@@ -1737,7 +1737,7 @@ function MobileBookSheet({ open, lines, channels, busy, onClose, onChangeLines, 
   onChangeLines: (lines: BookingLine[]) => void
   onSubmit: (p: {
     guest_name: string; guest_phone: string; channel_id: number | null; notes: string
-    lines: { room_id: number; check_in: string; check_out: string; rate: number; nights: number; stay_type: 'normal' | 'hourly'; hours: number }[]
+    lines: { room_id: number; check_in: string; check_out: string; rate: number; total_amount: number; nights: number; stay_type: 'normal' | 'hourly'; hours: number }[]
     deposit?: { amount: number; method: string; remark: string }
   }) => void
 }) {
@@ -1826,9 +1826,9 @@ function MobileBookSheet({ open, lines, channels, busy, onClose, onChangeLines, 
         const n = Math.max(1, l.nights)
         const rate = round2(t / lineUnits(l))
         if (isHourly) {
-          return { room_id: l.room.id, check_in: l.checkIn, check_out: addDaysIso(l.checkIn, 1), rate, nights: 1, stay_type: 'hourly' as const, hours }
+          return { room_id: l.room.id, check_in: l.checkIn, check_out: addDaysIso(l.checkIn, 1), rate, total_amount: t, nights: 1, stay_type: 'hourly' as const, hours }
         }
-        return { room_id: l.room.id, check_in: l.checkIn, check_out: addDaysIso(l.checkIn, n), rate, nights: n, stay_type: 'normal' as const, hours: 0 }
+        return { room_id: l.room.id, check_in: l.checkIn, check_out: addDaysIso(l.checkIn, n), rate, total_amount: t, nights: n, stay_type: 'normal' as const, hours: 0 }
       }),
       ...(deposit > 0 ? { deposit: { amount: deposit, method: depositMethod, remark: depositRemark.trim() } } : {}),
     })
@@ -2056,7 +2056,7 @@ function MobileEditInHouseSheet({ res, channels, busy, onClose, onConfirm }: {
               guest_name: name,
               guest_phone: phone,
               ...(hourly ? {} : { nights }),
-              ...(totalTouched || nightsTouched ? { rate: unitPrice } : {}),
+              ...(totalTouched || nightsTouched ? { rate: unitPrice, total_amount: total } : {}),
               channel_id: channelId,
               notes,
             }, { amount: paidAmount, method })}

@@ -260,6 +260,9 @@ class ReservationBody(BaseModel):
     room_id: int | None = None        # 房态盘直接预订：锁定房号
     channel_id: int | None = None
     rate: Money | None = None
+    # 整单房费总价（选填）：传入时房费账目直接按原值落账（避免钟点 3h ¥78.40 等除不尽场景先除后乘丢 1 分），
+    # reservations.rate 自动按 total_amount ÷ 单位数 折算用于单价展示
+    total_amount: Money | None = None
     stay_type: Literal["normal", "hourly"] = "normal"
     hours: int = 0                    # 钟点房：入住时长（小时）
     notes: str = ""
@@ -278,6 +281,7 @@ class ReservationPatch(BaseModel):
     check_in: date | None = None
     check_out: date | None = None
     rate: Money | None = None        # 房价单价（前端按整单总额折算）
+    total_amount: Money | None = None  # 整单房费总价（传入时直接按原值重算首条房费，避免除不尽丢分）
     guest_name: str | None = None
     guest_phone: str | None = None
     channel_id: int | None = None
@@ -292,6 +296,7 @@ class RegistrationBody(BaseModel):
     guest_phone: str | None = None
     nights: int | None = None         # 普通房：改入住天数（离店日 = 入住日 + 天数）
     rate: Money | None = None
+    total_amount: Money | None = None  # 整单房费总价（传入时直接按原值重算首条房费，避免除不尽丢分）
     channel_id: int | None = None
     notes: str | None = None
 
@@ -310,6 +315,7 @@ class ExtendBody(BaseModel):
     nights: int = 1
     hours: int = 0
     rate: Money | None = None         # 应收单价（默认取预订当前 rate）
+    total_amount: Money | None = None  # 延住整单总价（传入时直接按原值落账，避免除不尽丢分）
 
 
 class MergeChainBody(BaseModel):
@@ -477,6 +483,7 @@ class SummaryOut(BaseModel):
     revenue_total: float
     revenue_room: float
     revenue_other: float
+    sold_nights: float = 0
     days: int
     rooms: int
 
