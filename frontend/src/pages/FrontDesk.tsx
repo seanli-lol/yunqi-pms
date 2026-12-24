@@ -204,16 +204,16 @@ function CheckOutDialog({ res, busy, onClose, onConfirm }: {
             onClick={() => {
               const pays = due > 0 ? [{ method, amount: due }] : []
               onConfirm(
-                { force: due < 0, payments: pays },
+                { force: false, payments: pays },
                 due > 0
                   ? `已收款 ${fmtMoney(due)}，退房完成`
                   : due < 0
-                    ? `已退房（存在多收应退 ${fmtMoney(-due)}，请及时退款）`
+                    ? `退房完成（多收 ${fmtMoney(-due)}，请核对后在「更正实收」处理）`
                     : '退房完成，房态转空脏',
               )
             }}
           >
-            {due > 0 ? `确认收款 ${fmtMoney(due)}` : due < 0 ? `忽略应退强制退房` : '确认退房'}
+            {due > 0 ? `确认收款 ${fmtMoney(due)}` : '确认退房'}
           </button>
         </>
       }
@@ -235,9 +235,9 @@ function CheckOutDialog({ res, busy, onClose, onConfirm }: {
             </div>
           </div>
           {due < 0 && (
-            <div className="danger-note">
-              该订单已多收 <b>{fmtMoney(-due)}</b>，建议先到房态盘「编辑 / 更正实收」冲减后再退房；如先强制退房，该笔将计入待退款统计。
-            </div>
+            <p className="hint warn" style={{ marginTop: 10 }}>
+              提示：当前已多收 <b>{fmtMoney(-due)}</b>（如押金），退房不受阻断；退还客人后请到房态盘「更正实收」调平金额。
+            </p>
           )}
           {due > 0 && (
             <Field label="收款方式">

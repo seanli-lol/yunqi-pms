@@ -213,7 +213,6 @@ def sync_cancel(body: OtaCancelBody, hotel_id: int | None = None,
                 user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     require_roles(user, _OTA_ROLES, "无权限执行 OTA 同步")
     hid = resolve_hotel_id(db, user, hotel_id)
-    assert_hotel_active(db, hid)
     ch = _channel(db, hid, body.channel_id)
     ref = _ref(body.external_ref)
     rows = _rows_of(db, hid, ch.id, ref)
@@ -379,7 +378,6 @@ def sync_guest_name(body: OtaGuestBody, hotel_id: int | None = None,
     """渠道建单时只给了打码名（刘*）→ 读到全名后改挂到全名客户档案。"""
     require_roles(user, _OTA_ROLES, "无权限执行 OTA 同步")
     hid = resolve_hotel_id(db, user, hotel_id)
-    assert_hotel_active(db, hid)
     ch = _channel(db, hid, body.channel_id)
     ref = _ref(body.external_ref)
     name = body.guest_name.strip()[:40]

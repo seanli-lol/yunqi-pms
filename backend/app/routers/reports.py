@@ -130,7 +130,8 @@ def _aggregate_report(db: Session, hotel_id: int, frm: date, to: date):
         .filter(
             FolioItem.hotel_id == hotel_id,
             FolioItem.category != "room_charge",
-            Reservation.status.in_(_REPORT_STATUSES),
+            # 未到店（no_show）定金转违约金计入「其他收入」，但不计入间夜与房费
+            Reservation.status.in_((*_REPORT_STATUSES, "no_show")),
             FolioItem.created_at >= start_dt,
             FolioItem.created_at < end_dt,
         )
@@ -304,6 +305,8 @@ def dashboard(hotel_id: int | None = None,
         .order_by(Reservation.check_out.asc(), Reservation.id.asc())
         .all()
     )
+    departures_today_count = sum(1 for r in departures if r.check_out == today)
+    overdue_departures_count = sum(1 for r in departures if r.check_out < today)
     pending_count = db.query(Reservation).filter(
         Reservation.hotel_id == hid, Reservation.status == "pending").count()
 
@@ -396,7 +399,8 @@ def dashboard(hotel_id: int | None = None,
         "occupancy_today": round(occupied / total * 100) if total else 0,
         "occupied": occupied, "total_rooms": total,
         "arrivals": len(arrivals), "arrivals_ready": len(arrivals),
-        "departures": len(departures),
+        "departures": departures_today_count,
+        "overdue_departures": overdue_departures_count,
         "unpaid_count": len(unpaid), "unpaid_amount": unpaid_amount,
         "refund_count": len(refunds), "refund_amount": refund_amount,
         "pending_confirm": pending_count,

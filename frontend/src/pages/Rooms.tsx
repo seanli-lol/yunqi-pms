@@ -116,6 +116,8 @@ function DesktopRooms() {
   const [vacantRoom, setVacantRoom] = useState<Room | null>(null)
   /** 多房预订：null = 关闭；lines 可累积多间（点空白格/拖选追加） */
   const [booking, setBooking] = useState<{ lines: BookingLine[] } | null>(null)
+  /** 部分失败后递增以清空 BookDrawer 内的押金输入，防止重提时重复扣押金 */
+  const [depositResetTick, setDepositResetTick] = useState(0)
   const [checkinRes, setCheckinRes] = useState<Reservation | null>(null)
   /** 延住目标预订（详情抽屉内「延住」菜单项打开） */
   const [extendRes, setExtendRes] = useState<Reservation | null>(null)
@@ -661,10 +663,11 @@ function DesktopRooms() {
     },
     onError: (e: any) => {
       toast(e.friendly ?? e.message ?? '创建失败')
-      // 部分成功时移除已创建的行并刷新房态盘，避免重提时撞已建房间 409
+      // 部分成功时移除已创建的行、清空押金（第 1 间已入账防重提重复扣押金）并刷新房态盘
       const done = Number(e?.createdCount ?? 0)
       if (done > 0) {
         setBooking(prev => (prev && prev.lines.length > done ? { lines: prev.lines.slice(done) } : null))
+        setDepositResetTick(v => v + 1)
         invalidate()
       }
     },
@@ -1313,6 +1316,7 @@ function DesktopRooms() {
         lines={booking?.lines ?? []}
         channels={channelList}
         busy={bookMut.isPending}
+        depositResetTick={depositResetTick}
         onClose={() => setBooking(null)}
         onChangeLines={(lines) => setBooking(lines.length ? { lines } : null)}
         onSubmit={(p) => bookMut.mutate(p)}
@@ -1424,16 +1428,19 @@ function DesktopRooms() {
                       <button
                         className="btn btn-primary"
                         onClick={() => {
-                          api.post(`/api/reservations/${detailR.id}/check-out`, { force: false, payments: [] })
-                            .then(() => { toast('退房完成，房态转空脏'); setDetailRes(null); invalidate() })
+                          api.post<Reservation>(`/api/reservations/${detailR.id}/check-out`, { force: false, payments: [] })
+                            .then((res) => {
+                              const ref = res?.refund_due ?? 0
+                              toast(ref > 0
+                                ? `退房完成（多收 ${fmtMoney(ref)}，请核对后在「更正实收」处理）`
+                                : '退房完成，房态转空脏')
+                              setDetailRes(null)
+                              invalidate()
+                            })
                             .catch((e: any) => {
                               if (e.status === 409) {
-                                // 未结清或多收应退 → 应用内确认弹层（ConfirmDialog）再强制退房
-                                setForceOut({
-                                  id: detailR.id,
-                                  bal: e.data?.detail?.balance_due ?? 0,
-                                  refund: e.data?.detail?.refund_due ?? 0,
-                                })
+                                // 未结清 → 应用内确认弹层（ConfirmDialog）再强制退房
+                                setForceOut({ id: detailR.id, bal: e.data?.detail?.balance_due ?? 0 })
                               } else toast(e.message)
                             })
                         }}
@@ -1654,9 +1661,13 @@ function DesktopRooms() {
           onConfirm={() => { setNoShowRes(null); resMut.mutate({ path: `${noShowRes.id}/no-show`, label: '已标记未到店，房间已释放' }) }}>
           <p className="confirm-msg">确定将该预订标记为「未到店」吗？</p>
           {(noShowRes.paid_total ?? 0) > 0 && (
-            <div className="info-row"><span>已收款</span><span>{fmtMoney(noShowRes.paid_total ?? 0)}</span></div>
+            <div className="info-row"><span>已收定金</span><span>{fmtMoney(noShowRes.paid_total ?? 0)}</span></div>
           )}
-          <div className="danger-note">标记后将释放所占房号且不计入经营报表；已收款项将原样保留。</div>
+          <div className="danger-note">
+            标记后将释放所占房号并清除原房费账目；{(noShowRes.paid_total ?? 0) > 0
+              ? `已收定金 ${fmtMoney(noShowRes.paid_total ?? 0)} 将转为「未到店违约金」计入今日其他收入（不虚增间夜与入住率）；`
+              : ''}如误操作可在预订列表「撤销未到店」。
+          </div>
         </ConfirmDialog>
       )}
 
@@ -2291,8 +2302,12 @@ function EditDrawer({ res, channels, busy, onClose, onConfirm }: {
     if (codes.length && !codes.includes(method)) setMethod(codes[0])
   }, [pms.data, method])
   const paidValue = paidText ?? (folio ? String(curPaid) : '')
-  const paidAmount = Math.max(0, round2(Number(paidValue) || 0))
+  const paidEmpty = paidValue.trim() === ''
+  const paidAmount = paidEmpty ? curPaid : Math.max(0, round2(Number(paidValue) || 0))
   const paidDiff = round2(paidAmount - curPaid)
+  const willReducePaid = !paidEmpty && paidAmount < curPaid
+  const [confirmReduce, setConfirmReduce] = useState(false)
+  useEffect(() => { setConfirmReduce(false) }, [paidValue])
 
   return (
     <Drawer
@@ -2303,15 +2318,22 @@ function EditDrawer({ res, channels, busy, onClose, onConfirm }: {
         <>
           <button className="btn btn-ghost" onClick={onClose}>取消</button>
           <button
-            className="btn btn-primary" disabled={busy || !name.trim() || !folio}
-            onClick={() => onConfirm({
-              guest_name: name, guest_phone: phone,
-              ...(hourly ? {} : { nights }),
-              // 未改动天数与总额 → 不提交 rate/total_amount（避免无谓改价把分段房费收拢成一条）
-              ...(totalTouched || nightsTouched ? { rate: unitPrice, total_amount: total } : {}),
-              channel_id: channelId, notes,
-            }, { amount: paidAmount, method })}
-          >保存修改</button>
+            className={`btn ${confirmReduce ? 'btn-danger-ghost' : 'btn-primary'}`}
+            disabled={busy || !name.trim() || !folio || paidEmpty}
+            onClick={() => {
+              if (willReducePaid && !confirmReduce) {
+                setConfirmReduce(true)
+                return
+              }
+              onConfirm({
+                guest_name: name, guest_phone: phone,
+                ...(hourly ? {} : { nights }),
+                // 未改动天数与总额 → 不提交 rate/total_amount（避免无谓改价把分段房费收拢成一条）
+                ...(totalTouched || nightsTouched ? { rate: unitPrice, total_amount: total } : {}),
+                channel_id: channelId, notes,
+              }, { amount: paidAmount, method })
+            }}
+          >{confirmReduce ? `确认冲减 ${fmtMoney(round2(curPaid - paidAmount))}` : '保存修改'}</button>
         </>
       }
     >
@@ -2361,7 +2383,9 @@ function EditDrawer({ res, channels, busy, onClose, onConfirm }: {
       <Field
         label="已收总额（整单，元）"
         hint={folio
-          ? `较当前 ${paidDiff >= 0 ? '+' : '−'}${fmtMoney(Math.abs(paidDiff))} · 保存后余额 = 应收 − 已收总额。`
+          ? (paidEmpty
+            ? '请输入已收总额（如确需清零请明确输入 0）。'
+            : `较当前 ${paidDiff >= 0 ? '+' : '−'}${fmtMoney(Math.abs(paidDiff))} · 保存后余额 = 应收 − 已收总额。`)
           : '读取中…'}
       >
         <input
@@ -2369,6 +2393,11 @@ function EditDrawer({ res, channels, busy, onClose, onConfirm }: {
           onChange={e => setPaidText(moneyInputText(e.target.value))}
         />
       </Field>
+      {confirmReduce && (
+        <div className="danger-note" style={{ marginBottom: 12 }}>
+          将把已收总额从 <b>{fmtMoney(curPaid)}</b> 降至 <b>{fmtMoney(paidAmount)}</b>（冲减 <b>{fmtMoney(round2(curPaid - paidAmount))}</b>）。请再次点击下方按钮确认。
+        </div>
+      )}
       <Field label="补收方式（增加时使用）">
         <select className="select" value={method} onChange={e => setMethod(e.target.value)}>
           {(pms.data ?? []).map(m => <option key={m.code} value={m.code}>{m.name}</option>)}
@@ -2482,8 +2511,12 @@ function EditPaidDialog({ res, folio, busy, onClose, onConfirm }: {
   }, [pms.data, method])
   // 数据异步到达后用当前已收填充一次
   const value = amountText ?? (folio ? String(cur) : '')
-  const amount = Math.max(0, round2(Number(value) || 0))
+  const isEmpty = value.trim() === ''
+  const amount = isEmpty ? cur : Math.max(0, round2(Number(value) || 0))
   const diff = round2(amount - cur)
+  const willReduce = !isEmpty && amount < cur
+  const [confirmReduce, setConfirmReduce] = useState(false)
+  useEffect(() => { setConfirmReduce(false) }, [value])
 
   return (
     <Drawer
@@ -2494,9 +2527,16 @@ function EditPaidDialog({ res, folio, busy, onClose, onConfirm }: {
         <>
           <button className="btn btn-ghost" onClick={onClose}>取消</button>
           <button
-            className="btn btn-primary" disabled={busy || !folio}
-            onClick={() => onConfirm({ amount, method })}
-          >保存修改</button>
+            className={`btn ${confirmReduce ? 'btn-danger-ghost' : 'btn-primary'}`}
+            disabled={busy || !folio || isEmpty}
+            onClick={() => {
+              if (willReduce && !confirmReduce) {
+                setConfirmReduce(true)
+                return
+              }
+              onConfirm({ amount, method })
+            }}
+          >{confirmReduce ? `确认冲减 ${fmtMoney(round2(cur - amount))}` : '保存修改'}</button>
         </>
       }
     >
@@ -2505,7 +2545,9 @@ function EditPaidDialog({ res, folio, busy, onClose, onConfirm }: {
       <Field
         label="已收总额（整单，元）"
         hint={folio
-          ? `较当前 ${diff >= 0 ? '+' : '−'}${fmtMoney(Math.abs(diff))} · 保存后余额 = 应收 − 已收总额。`
+          ? (isEmpty
+            ? '请输入已收总额（如确需清零请明确输入 0）。'
+            : `较当前 ${diff >= 0 ? '+' : '−'}${fmtMoney(Math.abs(diff))} · 保存后余额 = 应收 − 已收总额。`)
           : '读取中…'}
       >
         <input
@@ -2513,6 +2555,11 @@ function EditPaidDialog({ res, folio, busy, onClose, onConfirm }: {
           onChange={e => setAmountText(moneyInputText(e.target.value))}
         />
       </Field>
+      {confirmReduce && (
+        <div className="danger-note" style={{ marginBottom: 12 }}>
+          将把已收总额从 <b>{fmtMoney(cur)}</b> 降至 <b>{fmtMoney(amount)}</b>（冲减 <b>{fmtMoney(round2(cur - amount))}</b>）。请再次点击下方按钮确认。
+        </div>
+      )}
       <Field label="补收方式（增加时使用）">
         <select className="select" value={method} onChange={e => setMethod(e.target.value)}>
           {(pms.data ?? []).map(m => <option key={m.code} value={m.code}>{m.name}</option>)}
@@ -2524,11 +2571,13 @@ function EditPaidDialog({ res, folio, busy, onClose, onConfirm }: {
 }
 
 /* ---------- 直接预订抽屉（多房累积：每行一间房，公共客人信息，逐行提交） ---------- */
-function BookDrawer({ open, lines, channels, busy, onClose, onChangeLines, onSubmit }: {
+function BookDrawer({ open, lines, channels, busy, depositResetTick, onClose, onChangeLines, onSubmit }: {
   open: boolean
   lines: BookingLine[]
   channels: Channel[]
   busy: boolean
+  /** 多房部分失败时递增，强制清空已随第一间入账的押金字段 */
+  depositResetTick: number
   onClose: () => void
   onChangeLines: (lines: BookingLine[]) => void
   onSubmit: (p: {
@@ -2554,6 +2603,13 @@ function BookDrawer({ open, lines, channels, busy, onClose, onChangeLines, onSub
   useEffect(() => {
     if (open) { setName(''); setPhone(''); setChannelId(null); setStayType('normal'); setHours(3); setDepositText(''); setDepositRemark('代收押金') }
   }, [open])
+
+  useEffect(() => {
+    if (depositResetTick > 0) {
+      setDepositText('')
+      setDepositRemark('代收押金')
+    }
+  }, [depositResetTick])
 
   // 收款方式默认值同步进 state（来源下拉坑规则：显示即选中的下拉不能只靠渲染兜底）
   useEffect(() => {

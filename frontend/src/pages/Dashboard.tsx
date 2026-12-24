@@ -34,7 +34,18 @@ export default function Dashboard() {
       <div className="stats">
         <Stat label="今日入住率" value={data.occupancy_today} unit="%" sub={<>在住 <b>{data.occupied}</b> ／ 总客房 <b>{data.total_rooms}</b> 间</>} />
         <Stat label="今日抵店" value={data.arrivals} sub={<><b>{data.arrivals_ready}</b> 位可办理入住</>} />
-        <Stat label="今日离店" value={data.departures} sub={<><b className="down">{data.unpaid_count}</b> 笔账单未结清</>} />
+        <Stat
+          label="今日离店"
+          value={data.departures}
+          sub={
+            <>
+              {(data.overdue_departures ?? 0) > 0 && (
+                <><b style={{ color: 'var(--warning-deep)' }}>另逾期 {data.overdue_departures}</b> 间 · </>
+              )}
+              <b className="down">{data.unpaid_count}</b> 笔未结清
+            </>
+          }
+        />
         <Stat label="今日营收" value={fmtMoney(data.revenue_today)} sub={<>房费 {fmtMoney(data.revenue_room)} · 其他 {fmtMoney(data.revenue_other)}</>} />
       </div>
 
@@ -143,7 +154,12 @@ export default function Dashboard() {
 
         <div className="card">
           <div className="card-head">
-            <div className="card-title">今日离店 <span className="muted" style={{ fontWeight: 500, fontSize: 14 }}>{data.departures}</span></div>
+            <div className="card-title">
+              今日离店 <span className="muted" style={{ fontWeight: 500, fontSize: 14 }}>{data.departures}</span>
+              {(data.overdue_departures ?? 0) > 0 && (
+                <span style={{ marginLeft: 8 }}><Badge color="orange">逾期 {data.overdue_departures}</Badge></span>
+              )}
+            </div>
             <a className="card-link" style={{ cursor: 'pointer' }} onClick={() => nav('/front-desk')}>查看全部</a>
           </div>
           <div className="list">

@@ -73,6 +73,7 @@ export default function MobileRooms() {
   const [selections, setSelections] = useState<CellSelection[]>([])
   const [bookOpen, setBookOpen] = useState(false)
   const [bookLines, setBookLines] = useState<BookingLine[]>([])
+  const [depositResetTick, setDepositResetTick] = useState(0)
   const [moveMode, setMoveMode] = useState<MoveState | null>(null)
 
   // 底部抽屉状态
@@ -242,6 +243,7 @@ export default function MobileRooms() {
       if (done > 0) {
         setBookLines(prev => (prev.length > done ? prev.slice(done) : []))
         if (bookLines.length <= done) setBookOpen(false)
+        setDepositResetTick(v => v + 1)
         setSelections([])
         invalidate()
       }
@@ -1234,21 +1236,23 @@ export default function MobileRooms() {
                   type="button"
                   className="m-btn primary grow"
                   onClick={() => {
-                    api.post(`/api/reservations/${detailR.id}/check-out`, { force: false, payments: [] })
-                      .then(() => { toast('退房完成，房态转空脏'); setDetailResId(null); invalidate() })
+                    api.post<Reservation>(`/api/reservations/${detailR.id}/check-out`, { force: false, payments: [] })
+                      .then((res) => {
+                        const ref = res?.refund_due ?? 0
+                        toast(ref > 0
+                          ? `退房完成（多收 ${fmtMoney(ref)}，请核对后在「更正实收」处理）`
+                          : '退房完成，房态转空脏')
+                        setDetailResId(null)
+                        invalidate()
+                      })
                       .catch((e: any) => {
                         if (e.status === 409) {
                           const bal = e.data?.detail?.balance_due ?? 0
-                          const refund = e.data?.detail?.refund_due ?? 0
                           setConfirmState({
-                            title: refund > 0 ? '多收待退强制退房' : '未结清强制退房',
+                            title: '未结清强制退房',
                             sub: `${detailR.guest_name} · ${detailR.code}`,
-                            msg: refund > 0
-                              ? `存在多收应退款 ${fmtMoney(refund)}，确定强制退房吗？`
-                              : `存在未结清账款 ${fmtMoney(bal)}，确定强制退房吗？`,
-                            dangerNote: refund > 0
-                              ? '建议先「编辑登记与实收」冲减多收款后再退房；强制退房后该笔将计入待退款统计，房态转空脏。'
-                              : '强制退房后未结清金额转挂账，可稍后补收；退房后房态转空脏。',
+                            msg: `存在未结清账款 ${fmtMoney(bal)}，确定强制退房吗？`,
+                            dangerNote: '强制退房后未结清金额转挂账，可稍后补收；退房后房态转空脏。',
                             confirmText: '强制退房',
                             onConfirm: () => {
                               api.post(`/api/reservations/${detailR.id}/check-out`, { force: true })
@@ -1476,27 +1480,6 @@ export default function MobileRooms() {
                 <span className="hint">改姓名/天数/房费/已收</span>
               </button>
             )}
-            {(detailR.status === 'pending' || detailR.status === 'confirmed') && detailR.check_in <= todayIso() && (
-              <button
-                type="button"
-                className="m-act-item"
-                onClick={() => {
-                  setMoreActionsOpen(false)
-                  const paid = detailFolio?.total_paid ?? detailR.paid_total ?? 0
-                  setConfirmState({
-                    title: '标记未到店',
-                    sub: `${detailR.guest_name} · ${detailR.code}`,
-                    msg: `确定将该预订标记为「未到店」吗？${paid > 0 ? `（已收款 ${fmtMoney(paid)} 将保留）` : ''}`,
-                    dangerNote: '标记后将释放所占房号且不计入经营报表；已收款项原样保留。',
-                    confirmText: '确认未到店',
-                    onConfirm: () => resActionMut.mutate({ path: `${detailR.id}/no-show`, label: '已标记未到店，房间已释放' }),
-                  })
-                }}
-              >
-                <span>标记未到店</span>
-                <span className="hint">释放房间，已收款保留</span>
-              </button>
-            )}
             {(detailR.status === 'pending' || detailR.status === 'confirmed') && (
               <button
                 type="button"
@@ -1517,15 +1500,15 @@ export default function MobileRooms() {
                   setConfirmState({
                     title: '标记未到店',
                     sub: `${detailR.guest_name} · ${detailR.code}`,
-                    msg: `确定将该预订标记为「未到店」吗？${paid > 0 ? `（已收款 ${fmtMoney(paid)} 将保留）` : ''}`,
-                    dangerNote: '标记后将释放所占房号且不计入经营报表；已收款项原样保留。',
+                    msg: `确定将该预订标记为「未到店」吗？${paid > 0 ? `（已收定金 ${fmtMoney(paid)} 将转为违约金）` : ''}`,
+                    dangerNote: `标记后将释放房号并清除原房费；${paid > 0 ? `已收定金 ${fmtMoney(paid)} 转为今日其他收入（不虚增间夜与入住率）；` : ''}误操作可在预订页撤销。`,
                     confirmText: '确认未到店',
                     onConfirm: () => resActionMut.mutate({ path: `${detailR.id}/no-show`, label: '已标记未到店，房间已释放' }),
                   })
                 }}
               >
                 <span>标记未到店</span>
-                <span className="hint">释放房间，已收款保留</span>
+                <span className="hint">释放房间，定金转违约金</span>
               </button>
             )}
             {(detailR.status === 'pending' || detailR.status === 'confirmed') && (
@@ -1600,6 +1583,7 @@ export default function MobileRooms() {
         lines={bookLines}
         channels={channelList}
         busy={bookMut.isPending}
+        depositResetTick={depositResetTick}
         onClose={() => setBookOpen(false)}
         onChangeLines={setBookLines}
         onSubmit={(p) => bookMut.mutate(p)}
@@ -1832,11 +1816,12 @@ export default function MobileRooms() {
 }
 
 /* ==================== 移动端预订表单 BottomSheet ==================== */
-function MobileBookSheet({ open, lines, channels, busy, onClose, onChangeLines, onSubmit }: {
+function MobileBookSheet({ open, lines, channels, busy, depositResetTick, onClose, onChangeLines, onSubmit }: {
   open: boolean
   lines: BookingLine[]
   channels: Channel[]
   busy: boolean
+  depositResetTick: number
   onClose: () => void
   onChangeLines: (lines: BookingLine[]) => void
   onSubmit: (p: {
@@ -1868,6 +1853,13 @@ function MobileBookSheet({ open, lines, channels, busy, onClose, onChangeLines, 
     // 仅在打开抽屉时重置表单，避免 channels 异步加载或后台刷新清空用户已填写内容
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open])
+
+  useEffect(() => {
+    if (depositResetTick > 0) {
+      setDepositText('')
+      setDepositRemark('代收押金')
+    }
+  }, [depositResetTick])
 
   useEffect(() => {
     if (!open || !channels.length) return

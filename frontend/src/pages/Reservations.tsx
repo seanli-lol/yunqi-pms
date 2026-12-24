@@ -31,8 +31,9 @@ export default function Reservations() {
   const [newOpen, setNewOpen] = useState(false)
   /** 取消预订确认弹层（应用内弹层替代 window.confirm） */
   const [cancelRes, setCancelRes] = useState<Reservation | null>(null)
-  /** 标记未到店确认弹层 */
+  /** 标记未到店 / 撤销未到店确认弹层 */
   const [noShowRes, setNoShowRes] = useState<Reservation | null>(null)
+  const [undoNoShowRes, setUndoNoShowRes] = useState<Reservation | null>(null)
   /** 编辑预订（待确认 / 已确认；与房态盘详情抽屉共用 EditBookingDialog） */
   const [editRes, setEditRes] = useState<Reservation | null>(null)
   /** 收款（预订阶段提前收款：押金/订金/预付全款；与房态盘共用 AddPaymentDialog） */
@@ -184,6 +185,9 @@ export default function Reservations() {
                       {(r.status === 'pending' || r.status === 'confirmed') && (
                         <button className="btn btn-danger-ghost btn-sm" onClick={() => setCancelRes(r)}>取消</button>
                       )}
+                      {r.status === 'no_show' && (
+                        <button className="btn btn-quiet btn-sm" onClick={() => setUndoNoShowRes(r)}>撤销未到店</button>
+                      )}
                       {/* 预收款徽章（pending/confirmed）：提前收款（押金/预付款）后亮已收金额，与在住/已退的「欠」对位 */}
                       {(r.status === 'pending' || r.status === 'confirmed') && (r.paid_total ?? 0) > 0 && (
                         <span className="badge badge-green" style={{ marginRight: 6 }}>已收 {fmtMoney(r.paid_total ?? 0)}</span>
@@ -237,9 +241,23 @@ export default function Reservations() {
           onConfirm={() => { setNoShowRes(null); mut.mutate({ path: `/api/reservations/${noShowRes.id}/no-show`, label: '已标记未到店，房间已释放' }) }}>
           <p className="confirm-msg">确定将该预订标记为「未到店」吗？</p>
           {(noShowRes.paid_total ?? 0) > 0 && (
-            <div className="info-row"><span>已收款</span><span>{fmtMoney(noShowRes.paid_total ?? 0)}</span></div>
+            <div className="info-row"><span>已收定金</span><span>{fmtMoney(noShowRes.paid_total ?? 0)}</span></div>
           )}
-          <div className="danger-note">标记后将释放所占房号且不计入经营报表；已收款项将原样保留。</div>
+          <div className="danger-note">
+            标记后将释放所占房号并清除原房费账目；{(noShowRes.paid_total ?? 0) > 0
+              ? `已收定金 ${fmtMoney(noShowRes.paid_total ?? 0)} 将转为「未到店违约金」计入今日其他收入（不虚增间夜与入住率）；`
+              : ''}如误操作可随时点击「撤销未到店」恢复。
+          </div>
+        </ConfirmDialog>
+      )}
+
+      {/* 撤销未到店确认 */}
+      {undoNoShowRes && (
+        <ConfirmDialog open onClose={() => setUndoNoShowRes(null)} busy={mut.isPending}
+          title="撤销未到店" sub={`${undoNoShowRes.guest_name} · ${undoNoShowRes.code}`} confirmText="确认恢复"
+          onConfirm={() => { setUndoNoShowRes(null); mut.mutate({ path: `/api/reservations/${undoNoShowRes.id}/undo-no-show`, label: '已撤销未到店，恢复为已确认' }) }}>
+          <p className="confirm-msg">确定撤销「未到店」并恢复该预订吗？</p>
+          <div className="danger-note">将恢复为「已确认」状态、还原原房费账目并撤销违约金记录（若原房已被占则无法恢复）。</div>
         </ConfirmDialog>
       )}
 
@@ -445,9 +463,13 @@ function NewReservationDialog({ open, onClose, channels, types, onSubmit, creati
       {hourlyAvail && (
         <Field label="入住方式">
           <div className="segmented">
-            <button className={stayType === 'normal' ? 'active' : ''} onClick={() => setStayType('normal')}>整晚</button>
+            <button className={stayType === 'normal' ? 'active' : ''} onClick={() => {
+              setStayType('normal')
+              setTotalTouched(false)
+            }}>整晚</button>
             <button className={stayType === 'hourly' ? 'active' : ''} onClick={() => {
               setStayType('hourly')
+              setTotalTouched(false)
               // 所选房型没有 3 小时档时回落首档（与房态盘 BookDrawer 同口径）
               if (!(tiers.some(t => t.hours === hours)) && tiers.length) setHours(tiers[0].hours)
             }}>钟点</button>

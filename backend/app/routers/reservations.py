@@ -409,15 +409,16 @@ def list_reservations(
     if status and status != "all":
         qy = qy.filter(Reservation.status == status)
     if q and q.strip():
-        kw = f"%{q.strip()}%"
+        escaped = q.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        kw = f"%{escaped}%"
         qy = (
             qy.outerjoin(Guest, Reservation.guest_id == Guest.id)
             .outerjoin(Room, Reservation.room_id == Room.id)
             .filter(or_(
-                Guest.name.ilike(kw),
-                Guest.phone.ilike(kw),
-                Reservation.code.ilike(kw),
-                Room.room_number.ilike(kw),
+                Guest.name.ilike(kw, escape="\\"),
+                Guest.phone.ilike(kw, escape="\\"),
+                Reservation.code.ilike(kw, escape="\\"),
+                Room.room_number.ilike(kw, escape="\\"),
             ))
         )
     total = qy.count()
@@ -759,7 +760,7 @@ def cancel_reservation(res_id: int, user: User = Depends(get_current_user), db: 
     return res_out(db, r)
 
 
-# ---------- 标记未到店（No-Show：释放占房，保留已收定金/预付款，不计入经营报表） ----------
+# ---------- 标记未到店（No-Show：释放占房，原房费清零，已收定金转为违约金计入其他收入） ----------
 @router.post("/{res_id}/no-show")
 def mark_no_show(res_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     require_roles(user, _FRONT_ROLES, "无权限标记未到店")
@@ -771,11 +772,88 @@ def mark_no_show(res_id: int, user: User = Depends(get_current_user), db: Sessio
     if r.check_in > date.today():
         raise HTTPException(400, f"入住日期为 {r.check_in:%m/%d}，尚未到店日期，不可标记未到店")
     r.status = "no_show"
-    g = db.get(Guest, r.guest_id)
+    # 清除原房费账目（不虚增未结欠款）；若已收定金，自动转为一条「未到店违约金」其他收入账目，
+    # 使账单结清且精确计入经营报表「其他收入」（不虚增间夜与入住率）
+    for item in (
+        db.query(FolioItem)
+        .filter(FolioItem.reservation_id == r.id, FolioItem.category == "room_charge")
+        .all()
+    ):
+        db.delete(item)
     paid_total = folio_totals(db, r.id)[1]
+    if paid_total > 0:
+        db.add(FolioItem(
+            hotel_id=r.hotel_id,
+            reservation_id=r.id,
+            category="other",
+            description="未到店违约金（定金转收入）",
+            amount=paid_total,
+            created_by=user.id,
+        ))
+    db.flush()
+    g = db.get(Guest, r.guest_id)
     log_op(db, r.hotel_id, user, "reservation_no_show", "reservation", r.id,
            f"标记未到店 {r.code}（{g.name if g else ''}）· 释放房态"
-           + (f" · 已收款 ¥{fmt_money(paid_total)} 保留" if paid_total > 0 else ""))
+           + (f" · 已收定金 ¥{fmt_money(paid_total)} 转为违约金收入" if paid_total > 0 else ""))
+    db.commit()
+    return res_out(db, r)
+
+
+# ---------- 撤销未到店（恢复已确认，撤销违约金并还原房费账目，带冲突校验） ----------
+@router.post("/{res_id}/undo-no-show")
+def undo_no_show(res_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    require_roles(user, _FRONT_ROLES, "无权限撤销未到店")
+    r = lock_reservation_with_rooms(db, res_id, lock_room_type=True)
+    if not r or (not can_access_hotel(db, user, r.hotel_id)):
+        raise HTTPException(404, "预订不存在")
+    if r.status != "no_show":
+        raise HTTPException(400, "仅「未到店」预订可撤销")
+    if r.room_id is not None:
+        room = db.get(Room, r.room_id)
+        if room and room.status == "maintenance":
+            raise HTTPException(400, f"{room.room_number} 当前维修中，无法恢复该房预订")
+        if blocking_ids(db, r.hotel_id, r.room_id, r.check_in, r.check_out, exclude=r.id):
+            raise HTTPException(409, f"{room.room_number if room else '原客房'} 在该时段已被其他预订占用，无法撤销未到店")
+    else:
+        if not free_rooms(db, r.hotel_id, r.room_type_id, r.check_in, r.check_out, exclude_res_id=r.id):
+            raise HTTPException(409, "所选房型该时段已满房，无法撤销未到店")
+
+    r.status = "confirmed"
+    for item in (
+        db.query(FolioItem)
+        .filter(
+            FolioItem.reservation_id == r.id,
+            FolioItem.category == "other",
+            FolioItem.description == "未到店违约金（定金转收入）",
+        )
+        .all()
+    ):
+        db.delete(item)
+    has_rc = (
+        db.query(FolioItem)
+        .filter(FolioItem.reservation_id == r.id, FolioItem.category == "room_charge")
+        .first()
+    )
+    if not has_rc:
+        if r.stay_type == "hourly":
+            fee_amt = money(r.hours * r.rate)
+            desc = _room_charge_desc("钟点房费", "hourly", r.hours, r.rate, fee_amt)
+        else:
+            nights = max(1, (r.check_out - r.check_in).days)
+            fee_amt = money(nights * r.rate)
+            desc = _room_charge_desc("房费", "normal", nights, r.rate, fee_amt)
+        db.add(FolioItem(
+            hotel_id=r.hotel_id,
+            reservation_id=r.id,
+            category="room_charge",
+            description=desc,
+            amount=fee_amt,
+            created_by=user.id,
+        ))
+    db.flush()
+    g = db.get(Guest, r.guest_id)
+    log_op(db, r.hotel_id, user, "reservation_no_show_undo", "reservation", r.id,
+           f"撤销未到店 {r.code}（{g.name if g else ''}）· 恢复已确认并还原房费")
     db.commit()
     return res_out(db, r)
 
@@ -1119,12 +1197,6 @@ def check_out(res_id: int, body: CheckOutBody, user: User = Depends(get_current_
             "message": "存在未结清账款，请先收款或强制退房",
             "balance_due": bal,
         })
-    if bal < 0 and not body.force:
-        raise HTTPException(409, detail={
-            "message": f"存在多收应退款 ¥{fmt_money(-bal)}，请先办理退款（更正实收）或强制退房",
-            "balance_due": bal,
-            "refund_due": money(-bal),
-        })
 
     for p in body.payments:
         if p.amount <= 0:
@@ -1152,9 +1224,13 @@ def check_out(res_id: int, body: CheckOutBody, user: User = Depends(get_current_
         room.status = "vacant_dirty"
     g = db.get(Guest, r.guest_id)
     bal_after = balance_of(db, r.id)
+    bal_label = (
+        f"未结清 ¥{fmt_money(bal_after)}"
+        if bal_after > 0
+        else (f"多收待退 ¥{fmt_money(-bal_after)}" if bal_after < 0 else "结清")
+    )
     log_op(db, r.hotel_id, user, "check_out", "reservation", r.id,
-           f"退房结算 {g.name if g else ''} · {room.room_number if room else ''} · "
-           f"{'结清' if bal_after <= 0 else f'未结清 ¥{fmt_money(bal_after)}'}"
+           f"退房结算 {g.name if g else ''} · {room.room_number if room else ''} · {bal_label}"
            + (" · 房间维修中，房态不变" if room and room.status == "maintenance"
               else (" · 房态转空脏" if room and not other_guests else " · 同房仍有在住客人，房态不变")))
     db.commit()
@@ -1169,6 +1245,7 @@ def extend_reservation(res_id: int, body: ExtendBody,
     r = lock_reservation_with_rooms(db, res_id)
     if not r or (not can_access_hotel(db, user, r.hotel_id)):
         raise HTTPException(404, "预订不存在")
+    assert_hotel_active(db, r.hotel_id)
     if r.status != "checked_in":
         raise HTTPException(400, "仅「在住」预订可延住")
     if body.nights < 0 or body.hours < 0:

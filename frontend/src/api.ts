@@ -351,6 +351,7 @@ export interface Guest {
 export interface DashData {
   occupancy_today: number; occupied: number; total_rooms: number
   arrivals: number; arrivals_ready: number; departures: number
+  overdue_departures?: number
   unpaid_count: number; unpaid_amount: number; pending_confirm: number
   refund_count?: number; refund_amount?: number
   maintenance_count: number
@@ -445,7 +446,7 @@ export function usePayMethods() {
 /** 操作日志 action → 中文标签（报表页与预订详情共用） */
 export const OP_ACTION_LABEL: Record<string, string> = {
   reservation_create: '创建预订', reservation_confirm: '确认预订', reservation_cancel: '取消预订',
-  reservation_no_show: '标记未到店',
+  reservation_no_show: '标记未到店', reservation_no_show_undo: '撤销未到店',
   reservation_move: '编辑预订', reservation_extend: '延住', reservation_edit: '编辑登记',
   reservation_merge: '连住并入',
   check_in: '办理入住', check_in_undo: '撤销入住', check_out: '退房结算', check_out_undo: '撤销退房',
@@ -466,7 +467,7 @@ export const OP_ACTION_LABEL: Record<string, string> = {
 /** 操作日志 action → 徽章颜色 */
 export const OP_ACTION_COLOR: Record<string, string> = {
   reservation_create: 'blue', reservation_confirm: 'green', reservation_cancel: 'red',
-  reservation_no_show: 'orange',
+  reservation_no_show: 'orange', reservation_no_show_undo: 'blue',
   reservation_move: 'blue', reservation_extend: 'purple', reservation_edit: 'blue',
   reservation_merge: 'purple',
   check_in: 'green', check_in_undo: 'orange', check_out: 'gray', check_out_undo: 'orange',
