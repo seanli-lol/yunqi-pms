@@ -1017,7 +1017,7 @@ textarea.input { height: auto; padding: 12px 14px; resize: vertical; }
 .flex-between { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 
 .toast {
-  position: fixed; left: 50%; bottom: 30px; z-index: 90;
+  position: fixed; left: 50%; bottom: 30px; z-index: 110;
   transform: translate(-50%, 14px);
   background: var(--contrast-bg); color: var(--contrast-text);
   padding: 11px 18px; border-radius: var(--radius-pill); font-size: 14px;
@@ -1850,7 +1850,7 @@ textarea.input { height: auto; padding: 12px 14px; resize: vertical; }
 .day-pick .date-trigger { min-width: 168px; }
 
 .date-pop {
-  position: fixed; z-index: 80; width: 300px;
+  position: fixed; z-index: 95; width: 300px;
   background: var(--bg); border: 1px solid var(--hairline-soft);
   border-radius: 16px; box-shadow: var(--shadow-pop);
   padding: 12px 14px 10px;

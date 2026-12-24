@@ -300,6 +300,8 @@ export interface Reservation {
   channel_id: number | null; channel_name: string | null; channel_color: string | null
   rate: number; stay_type: string; hours: number
   notes: string; balance_due: number
+  /** 多收应退款（max(0, 已收 - 应收)）：超付场景单独暴露，避免被 balance_due 归零吞掉 */
+  refund_due?: number
   /** 已收合计（Σ payments）：预订阶段提前收款（押金/预付款）后列表「已收」徽章据此展示 */
   paid_total?: number
   /** 房费合计（Σ room_charge 账目）：连住合并/分段计价后 ≠ rate × nights，
@@ -350,6 +352,7 @@ export interface DashData {
   occupancy_today: number; occupied: number; total_rooms: number
   arrivals: number; arrivals_ready: number; departures: number
   unpaid_count: number; unpaid_amount: number; pending_confirm: number
+  refund_count?: number; refund_amount?: number
   maintenance_count: number
   revenue_today: number; revenue_room: number; revenue_other: number
   today_label: string
@@ -442,6 +445,7 @@ export function usePayMethods() {
 /** 操作日志 action → 中文标签（报表页与预订详情共用） */
 export const OP_ACTION_LABEL: Record<string, string> = {
   reservation_create: '创建预订', reservation_confirm: '确认预订', reservation_cancel: '取消预订',
+  reservation_no_show: '标记未到店',
   reservation_move: '编辑预订', reservation_extend: '延住', reservation_edit: '编辑登记',
   reservation_merge: '连住并入',
   check_in: '办理入住', check_in_undo: '撤销入住', check_out: '退房结算', check_out_undo: '撤销退房',
@@ -462,6 +466,7 @@ export const OP_ACTION_LABEL: Record<string, string> = {
 /** 操作日志 action → 徽章颜色 */
 export const OP_ACTION_COLOR: Record<string, string> = {
   reservation_create: 'blue', reservation_confirm: 'green', reservation_cancel: 'red',
+  reservation_no_show: 'orange',
   reservation_move: 'blue', reservation_extend: 'purple', reservation_edit: 'blue',
   reservation_merge: 'purple',
   check_in: 'green', check_in_undo: 'orange', check_out: 'gray', check_out_undo: 'orange',

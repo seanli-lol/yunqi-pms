@@ -100,20 +100,34 @@ def require_roles(user: User, roles: tuple[str, ...], detail: str = "无权限�
         raise HTTPException(403, detail)
 
 
+def assert_hotel_active(db: Session, hotel_id: int) -> None:
+    """筹备中（is_active=False）的酒店不可办理新预订、入住或 OTA 同步；仍允许后台配置客房/员工。"""
+    h = db.get(Hotel, hotel_id)
+    if h is not None and not h.is_active:
+        raise HTTPException(400, f"酒店「{h.name}」当前处于筹备中状态，暂不可办理预订或入住")
+
+
 def lock_rooms_for_write(
     db: Session,
     hotel_id: int,
     *,
     room_id: int | None = None,
+    room_ids: list[int] | None = None,
     room_type_id: int | None = None,
 ) -> None:
     """在 MySQL/PostgreSQL 写事务中对目标房或同房型客房加 SELECT ... FOR UPDATE 悲观锁，
-    消除并发排房/改期/延住超卖竞态（SQLite 不支持行锁，事务级串行由 busy_timeout 兜底）。"""
+    消除并发排房/改期/延住超卖竞态（SQLite 不支持行锁，事务级串行由 busy_timeout 兜底）。
+    全局统一按「Room (id ASC) → Reservation (id ASC)」顺序加锁，避免与连住并入等流程产生死锁。"""
     bind = db.get_bind()
     if bind is None or bind.dialect.name == "sqlite":
         return
     q = db.query(Room.id).filter(Room.hotel_id == hotel_id)
-    if room_id is not None:
+    if room_ids is not None:
+        uniq = sorted({int(x) for x in room_ids if x is not None})
+        if not uniq:
+            return
+        q = q.filter(Room.id.in_(uniq))
+    elif room_id is not None:
         q = q.filter(Room.id == room_id)
     elif room_type_id is not None:
         q = q.filter(Room.room_type_id == room_type_id)
@@ -127,6 +141,34 @@ def lock_reservation(db: Session, res_id: int) -> Reservation | None:
     if bind is not None and bind.dialect.name != "sqlite":
         q = q.with_for_update()
     return q.first()
+
+
+def lock_reservation_with_rooms(
+    db: Session,
+    res_id: int,
+    *,
+    extra_room_id: int | None = None,
+    lock_room_type: bool = False,
+) -> Reservation | None:
+    """按全局统一顺序「先锁 Room (id ASC) → 再锁 Reservation」加锁。
+
+    先无锁读取该订单的 hotel_id / room_id / room_type_id，锁定涉及的房间行后再锁订单行，
+    与 create_reservation（连住并入）保持完全一致的加锁顺序，杜绝 MySQL 并发死锁。"""
+    meta = (
+        db.query(Reservation.hotel_id, Reservation.room_id, Reservation.room_type_id)
+        .filter(Reservation.id == res_id)
+        .first()
+    )
+    if not meta:
+        return None
+    hid, cur_room_id, cur_type_id = meta
+    if lock_room_type and cur_room_id is None and extra_room_id is None and cur_type_id is not None:
+        lock_rooms_for_write(db, hid, room_type_id=cur_type_id)
+    else:
+        ids = [rid for rid in (cur_room_id, extra_room_id) if rid is not None]
+        if ids:
+            lock_rooms_for_write(db, hid, room_ids=ids)
+    return lock_reservation(db, res_id)
 
 
 def log_op(

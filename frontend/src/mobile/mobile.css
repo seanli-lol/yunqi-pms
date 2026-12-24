@@ -890,6 +890,8 @@
   justify-content: flex-end;
 }
 .m-sheet-scrim.top-layer { z-index: 80; }
+/* 移动端壳层内复用的共享 Dialog（收款 / 入住 / 延住 / 编辑预订）必须高于 BottomSheet 遮罩（60/80） */
+.m-app .overlay { z-index: 85; }
 .m-sheet {
   background: var(--bg);
   border-radius: 20px 20px 0 0;

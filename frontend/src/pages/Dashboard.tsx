@@ -1,6 +1,6 @@
 import { useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
-import { api, fmtMoney, maskPhone, type DashData } from '../api'
+import { api, fmtMoney, maskPhone, todayIso, type DashData } from '../api'
 import { useAuth } from '../auth'
 import { Badge, PageHead, Spinner, Stat } from '../ui'
 
@@ -91,6 +91,16 @@ export default function Dashboard() {
                 <span className="list-side muted">›</span>
               </a>
             )}
+            {(data.refund_count ?? 0) > 0 && (
+              <a className="list-row" style={{ cursor: 'pointer' }} onClick={() => nav('/billing')}>
+                <span className="dot dot-orange" />
+                <span className="list-main">
+                  <span className="list-title">{data.refund_count} 笔多收待退款</span>
+                  <span className="list-sub">应退 {fmtMoney(data.refund_amount ?? 0)}</span>
+                </span>
+                <span className="list-side muted">›</span>
+              </a>
+            )}
             {data.maintenance_count > 0 && (
               <a className="list-row" style={{ cursor: 'pointer' }} onClick={() => nav('/rooms')}>
                 <span className="dot dot-red" />
@@ -141,7 +151,10 @@ export default function Dashboard() {
               <div className="list-row" key={x.id}>
                 <span className="avatar sm">{x.guest_name.charAt(0)}</span>
                 <span className="list-main">
-                  <span className="list-title">{x.guest_name}</span>
+                  <span className="list-title">
+                    {x.guest_name}
+                    {x.check_out < todayIso() && <Badge color="orange">逾期</Badge>}
+                  </span>
                   <span className="list-sub">{x.room_number} · {x.check_in.slice(5)} – {x.check_out.slice(5)} · {x.nights} 晚</span>
                 </span>
                 <span className="list-side">

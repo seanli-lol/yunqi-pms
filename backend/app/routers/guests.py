@@ -1,5 +1,5 @@
 """客户档案"""
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy.orm import Session
 
 from app.db import get_db
@@ -53,21 +53,65 @@ def _dup_check(db: Session, hotel_id: int, *, phone: str | None = None,
 
 
 @router.get("")
-def list_guests(q: str | None = None, vip: str | None = None,
-                hotel_id: int | None = None,
-                user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+def list_guests(
+    response: Response,
+    q: str | None = None,
+    vip: str | None = None,
+    limit: int | None = Query(None, ge=1, le=500),
+    offset: int = Query(0, ge=0),
+    hotel_id: int | None = None,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
     require_roles(user, _FRONT_ROLES, "无权限查看客户档案")
     hid = resolve_hotel_id(db, user, hotel_id)
-    guests = db.query(Guest).filter(Guest.hotel_id == hid).order_by(Guest.id).all()
-    res_list = db.query(Reservation).filter(
-        Reservation.hotel_id == hid,
-        Reservation.status.in_(["checked_in", "checked_out"])).all()
+    gq = db.query(Guest).filter(Guest.hotel_id == hid)
+    if vip:
+        gq = gq.filter(Guest.vip_level == vip)
+    guests = gq.order_by(Guest.id).all()
+    guest_ids = [g.id for g in guests]
+    res_list = (
+        db.query(Reservation)
+        .filter(
+            Reservation.hotel_id == hid,
+            Reservation.guest_id.in_(guest_ids),
+            Reservation.status.in_(["checked_in", "checked_out"]),
+        )
+        .all()
+        if guest_ids
+        else []
+    )
     by_guest: dict[int, list[Reservation]] = {}
     for r in res_list:
         by_guest.setdefault(r.guest_id, []).append(r)
 
+    # 先按入住次数降序、ID 升序排序；无搜索词时先切片再解密证件号，减少大表全量解密开销
+    guests.sort(key=lambda g: (-len(by_guest.get(g.id, [])), g.id))
+
+    if q:
+        kw = q.strip().lower()
+        out = []
+        for g in guests:
+            stays = by_guest.get(g.id, [])
+            id_no = decrypt_field(g.id_number)
+            if kw in g.name.lower() or kw in g.phone.lower() or kw in id_no.lower():
+                spend = sum(_stay_amount(r) for r in stays)
+                last = max((s.check_in for s in stays), default=None)
+                out.append(GuestOut(
+                    id=g.id, name=g.name, phone=g.phone, id_number=id_no,
+                    vip_level=g.vip_level, notes=g.notes,
+                    stay_count=len(stays), total_spend=money(spend),
+                    last_stay=last.isoformat() if last else None,
+                ))
+        total = len(out)
+        response.headers["X-Total-Count"] = str(total)
+        return out[offset:offset + limit] if limit is not None else out[offset:]
+
+    total = len(guests)
+    response.headers["X-Total-Count"] = str(total)
+    page = guests[offset:offset + limit] if limit is not None else guests[offset:]
     out = []
-    for g in guests:
+    for g in page:
         stays = by_guest.get(g.id, [])
         spend = sum(_stay_amount(r) for r in stays)
         last = max((s.check_in for s in stays), default=None)
@@ -77,13 +121,6 @@ def list_guests(q: str | None = None, vip: str | None = None,
             stay_count=len(stays), total_spend=money(spend),
             last_stay=last.isoformat() if last else None,
         ))
-    if q:
-        kw = q.strip().lower()
-        out = [x for x in out if kw in x.name.lower() or kw in x.phone.lower()
-               or kw in x.id_number.lower()]
-    if vip:
-        out = [x for x in out if x.vip_level == vip]
-    out.sort(key=lambda x: (-(x.stay_count), x.id))
     return out
 
 

@@ -76,9 +76,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setHotelResolver(() => id)
     localStorage.setItem('pms_active_hotel', JSON.stringify({ id, name }))
     setActive({ id, name })
-    // 切店立即清空全部业务查询缓存并取消在途请求，彻底防止跨店串缓存（如设置页切店）
+    // 切店先取消在途请求、清掉非活跃缓存并 reset 活跃查询，既杜绝跨店串缓存又立即用新店重拉数据（修复设置页切店空数据）
     void qc.cancelQueries()
-    qc.clear()
+    qc.removeQueries({ type: 'inactive' })
+    void qc.resetQueries({ type: 'active' })
   }, [qc])
 
   // 启动时恢复 resolver（副作用放 useEffect，避免渲染期副作用）

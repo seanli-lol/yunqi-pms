@@ -18,7 +18,7 @@ export default function Login() {
   const { login } = useAuth()
   const isMobile = useIsMobileApp()
   const native = isNativeApp()
-  const demoHint = import.meta.env.VITE_DEMO_HINT !== 'off'
+  const demoHint = import.meta.env.VITE_DEMO_HINT === 'on'
   const [username, setUsername] = useState(demoHint ? 'zhouqi' : '')
   const [password, setPassword] = useState(demoHint ? '123456' : '')
   const [busy, setBusy] = useState(false)
@@ -151,7 +151,7 @@ export default function Login() {
           </div>
         )}
 
-        {import.meta.env.VITE_DEMO_HINT !== 'off' && (
+        {demoHint && (
           <p className="hint" style={{ marginTop: 20, lineHeight: 1.6 }}>
             演示账号：员工 zhouqi / 123456<br />超级管理员 admin / 123456（登录后右上角可切换酒店）
           </p>

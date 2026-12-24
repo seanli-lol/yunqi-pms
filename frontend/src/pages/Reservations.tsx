@@ -17,6 +17,7 @@ const STATUS_TABS = [
   { key: 'confirmed', label: '已确认' },
   { key: 'checked_in', label: '已入住' },
   { key: 'checked_out', label: '已离店' },
+  { key: 'no_show', label: '未到店' },
   { key: 'cancelled', label: '已取消' },
 ] as const
 
@@ -30,6 +31,8 @@ export default function Reservations() {
   const [newOpen, setNewOpen] = useState(false)
   /** 取消预订确认弹层（应用内弹层替代 window.confirm） */
   const [cancelRes, setCancelRes] = useState<Reservation | null>(null)
+  /** 标记未到店确认弹层 */
+  const [noShowRes, setNoShowRes] = useState<Reservation | null>(null)
   /** 编辑预订（待确认 / 已确认；与房态盘详情抽屉共用 EditBookingDialog） */
   const [editRes, setEditRes] = useState<Reservation | null>(null)
   /** 收款（预订阶段提前收款：押金/订金/预付全款；与房态盘共用 AddPaymentDialog） */
@@ -175,6 +178,9 @@ export default function Reservations() {
                       {r.status === 'pending' && (
                         <button className="btn btn-quiet btn-sm" onClick={() => mut.mutate({ path: `/api/reservations/${r.id}/confirm`, label: '预订已确认' })}>确认</button>
                       )}
+                      {(r.status === 'pending' || r.status === 'confirmed') && r.check_in <= todayIso() && (
+                        <button className="btn btn-quiet btn-sm" onClick={() => setNoShowRes(r)}>未到店</button>
+                      )}
                       {(r.status === 'pending' || r.status === 'confirmed') && (
                         <button className="btn btn-danger-ghost btn-sm" onClick={() => setCancelRes(r)}>取消</button>
                       )}
@@ -224,27 +230,38 @@ export default function Reservations() {
         />
       )}
 
+      {/* 标记未到店确认 */}
+      {noShowRes && (
+        <ConfirmDialog open onClose={() => setNoShowRes(null)} busy={mut.isPending}
+          title="标记未到店" sub={`${noShowRes.guest_name} · ${noShowRes.code}`} confirmText="确认未到店"
+          onConfirm={() => { setNoShowRes(null); mut.mutate({ path: `/api/reservations/${noShowRes.id}/no-show`, label: '已标记未到店，房间已释放' }) }}>
+          <p className="confirm-msg">确定将该预订标记为「未到店」吗？</p>
+          {(noShowRes.paid_total ?? 0) > 0 && (
+            <div className="info-row"><span>已收款</span><span>{fmtMoney(noShowRes.paid_total ?? 0)}</span></div>
+          )}
+          <div className="danger-note">标记后将释放所占房号且不计入经营报表；已收款项将原样保留。</div>
+        </ConfirmDialog>
+      )}
+
       <NewReservationDialog
         open={newOpen} onClose={() => setNewOpen(false)}
         channels={channels.data ?? []} types={types.data ?? []}
-        onSubmit={(body) => mut.mutate({
+        onSubmit={(body, onOk) => mut.mutate({
           path: '/api/reservations', body, method: 'post',
           label: `预订已创建：${body.guest_name}`,
-        })}
-        onDone={() => setNewOpen(false)}
+        }, { onSuccess: onOk })}
         creating={mut.isPending}
       />
     </>
   )
 }
 
-function NewReservationDialog({ open, onClose, channels, types, onSubmit, onDone, creating }: {
+function NewReservationDialog({ open, onClose, channels, types, onSubmit, creating }: {
   open: boolean
   onClose: () => void
   channels: Channel[]
   types: RoomType[]
-  onSubmit: (body: any) => void
-  onDone: () => void
+  onSubmit: (body: any, onOk: () => void) => void
   creating: boolean
 }) {
   const toast = useToast()
@@ -374,10 +391,11 @@ function NewReservationDialog({ open, onClose, channels, types, onSubmit, onDone
 
   const submit = () => {
     if (!name.trim()) { toast('请输入客人姓名'); return }
-    if (nights <= 0) { toast('离店日期必须晚于入住日期'); return }
+    if (!typeId) { toast('请选择房型'); return }
+    if (stayType === 'normal' && nights <= 0) { toast('离店日期必须晚于入住日期'); return }
     onSubmit({
       guest_name: name, guest_phone: phone, guest_id_number: '',
-      check_in: cin, check_out: stayType === 'hourly' ? addDaysIso(cin, 1) : cout,
+      check_in: cin, ...(stayType === 'normal' ? { check_out: cout } : {}),
       room_type_id: typeId,
       channel_id: channelId, notes,
       stay_type: stayType, hours: stayType === 'hourly' ? hours : 0,
@@ -389,8 +407,7 @@ function NewReservationDialog({ open, onClose, channels, types, onSubmit, onDone
         deposit_amount: deposit, deposit_method: depositMethod,
         deposit_remark: depositRemark.trim(),
       } : {}),
-    })
-    onDone()
+    }, onClose)
   }
 
   return (
@@ -415,6 +432,8 @@ function NewReservationDialog({ open, onClose, channels, types, onSubmit, onDone
         <select className="select" value={typeId ?? ''} onChange={e => {
           const id = Number(e.target.value)
           setTypeId(id)
+          // 切换房型时重置手改标记，让总价跟随新房型的基准价/钟点档位重算
+          setTotalTouched(false)
           // 新房型未配置钟点档位时退出钟点模式：分段控件随之隐藏，避免 stayType 残留提交出钟点单
           const t = types.find(x => x.id === id)
           if (!t || !(t.hourly_rates ?? []).length) setStayType('normal')
@@ -448,24 +467,38 @@ function NewReservationDialog({ open, onClose, channels, types, onSubmit, onDone
         <Field label="入住日期" required>
           <DateRangeInput ctrl={datePicker} side="start" />
         </Field>
-        <Field label="入住天数" required>
-          <input className="input" inputMode="numeric" value={nightsText} onChange={e => onNightsChange(e.target.value)} />
-        </Field>
+        {stayType === 'normal' ? (
+          <Field label="入住天数" required>
+            <input className="input" inputMode="numeric" value={nightsText} onChange={e => onNightsChange(e.target.value)} />
+          </Field>
+        ) : (
+          <Field
+            label="协议总价（整单，元）"
+            hint={type ? `折合 ${fmtMoney(unitPrice)}/${unitLabel}（${units} ${unitLabel}）· 最终应收 ${fmtMoney(finalTotal)}。` : '请先选择房型。'}
+          >
+            <input
+              className="input" inputMode="decimal" value={totalText} placeholder="0"
+              onChange={e => { setTotalText(moneyInputText(e.target.value)); setTotalTouched(true) }}
+            />
+          </Field>
+        )}
       </div>
-      <div className="form-row">
-        <Field label="离店日期" required>
-          <DateRangeInput ctrl={datePicker} side="end" />
-        </Field>
-        <Field
-          label="协议总价（整单，元）"
-          hint={type ? `折合 ${fmtMoney(unitPrice)}/${unitLabel}（${units} ${unitLabel}）· 最终应收 ${fmtMoney(finalTotal)}；改天数时按折合单价自动重算。` : '请先选择房型。'}
-        >
-          <input
-            className="input" inputMode="decimal" value={totalText} placeholder="0"
-            onChange={e => { setTotalText(moneyInputText(e.target.value)); setTotalTouched(true) }}
-          />
-        </Field>
-      </div>
+      {stayType === 'normal' && (
+        <div className="form-row">
+          <Field label="离店日期" required>
+            <DateRangeInput ctrl={datePicker} side="end" />
+          </Field>
+          <Field
+            label="协议总价（整单，元）"
+            hint={type ? `折合 ${fmtMoney(unitPrice)}/${unitLabel}（${units} ${unitLabel}）· 最终应收 ${fmtMoney(finalTotal)}；改天数时按折合单价自动重算。` : '请先选择房型。'}
+          >
+            <input
+              className="input" inputMode="decimal" value={totalText} placeholder="0"
+              onChange={e => { setTotalText(moneyInputText(e.target.value)); setTotalTouched(true) }}
+            />
+          </Field>
+        </div>
+      )}
       <DateRangePopover ctrl={datePicker} />
       <p className="hint">
         {stayType === 'hourly' && hourlyAvail

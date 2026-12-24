@@ -419,8 +419,8 @@ def rooms_board(
                 block["stub_nights"] = stub_span
                 # 存根末日 = 实际离店日本身 → 灰块右侧收进 1/3（视觉上该日只压左侧）
                 block["stub_cut"] = (actual - start_d).days < days
-        # 占用统计（在住/已确认才算占房）
-        if res.status in ("confirmed", "checked_in"):
+        # 占用统计（待确认/已确认/在住均计入占房，与同页方块渲染及 blocking_ids 冲突口径保持一致）
+        if res.status in ("pending", "confirmed", "checked_in"):
             for d in range(max(0, (ci - start_d).days), min(days, (co - start_d).days)):
                 occupied_by_day[d].add(res.room_id)
 

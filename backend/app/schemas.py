@@ -255,7 +255,7 @@ class ReservationBody(BaseModel):
     guest_phone: str = ""
     guest_id_number: str = ""
     check_in: date
-    check_out: date
+    check_out: date | None = None    # 钟点房可省略（后端固定按入住当日占整日）
     room_type_id: int | None = None
     room_id: int | None = None        # 房态盘直接预订：锁定房号
     channel_id: int | None = None
@@ -375,6 +375,8 @@ class ReservationOut(BaseModel):
     hours: int
     notes: str
     balance_due: float
+    # 多收应退款（max(0, 已收 - 应收)）：超付场景单独暴露，避免被 balance_due 归零吞掉
+    refund_due: float = 0
     # 已收合计（Σ payments）：预订阶段提前收款（押金/预付款）后列表/徽章据此展示，取代前端推算
     paid_total: float = 0
     # 房费合计（Σ category='room_charge' 账目）：连住合并/分段计价后 ≠ rate × nights，
@@ -398,7 +400,7 @@ class OtaOrderBody(BaseModel):
     room_type_id: int
     room_count: int = 1
     check_in: date
-    check_out: date
+    check_out: date | None = None
     stay_type: Literal["normal", "hourly"] = "normal"
     hours: int = 0
     settle_total: Money               # 整单结算价合计（元），按间均摊、再按晚/小时折单价
@@ -420,7 +422,7 @@ class OtaModifyBody(BaseModel):
     room_type_id: int
     room_count: int = 1
     check_in: date
-    check_out: date
+    check_out: date | None = None
     stay_type: Literal["normal", "hourly"] = "normal"
     hours: int = 0
     settle_total: Money

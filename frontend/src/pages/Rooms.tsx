@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -17,118 +17,11 @@ import { AddPaymentDialog, CheckInDialog, EditBookingDialog, ExtendDialog } from
 import { GuestNameInput } from '../GuestNameInput'
 import MobileRooms from '../mobile/MobileRooms'
 import { useIsMobileApp } from '../mobile/platform'
-
-/** 真实住期晚数（按日期算）：board 的 nights 是「窗口内可见格数」，被窗口裁过，
-    长条明细/提示要显示真实住期时不能用它 */
-function stayNights(b: CalBlock): number {
-  return Math.max(1, Math.round((Date.parse(b.check_out) - Date.parse(b.check_in)) / 86400000))
-}
+import { boardRoomToRoom as toRoom, layoutRoomBlocks, stayNights } from '../roomBoardUtils'
 
 /** 补零短日期 MM/DD（左上角日期区间用，如 12/20 - 01/18） */
 function md2(iso: string): string {
   return iso ? iso.slice(5).replace('-', '/') : ''
-}
-
-/** 连住合并：同一客人（guest_id 优先）、同来源、同状态、同住法，且「上一笔离店日 == 下一笔入住日」
-    的相邻预订，合并为一条长条（前台常按晚逐笔开单，23/24/25 三笔应像一笔 3 晚那样连成一片）。
-    合并结果把原订单挂在 chain 上（点长条弹明细逐笔调整），金额/欠超按整条汇总。
-    已退房存根、钟点房不参与合并（存根有截断语义、钟点房按小时计不按夜连片）。 */
-function mergeChains(blocks: CalBlock[]): CalBlock[] {
-  const out: CalBlock[] = []
-  const groups = new Map<string, CalBlock[]>()
-  blocks.forEach(b => {
-    // 必须按 guest_id 归组：同名不同客（两个「李四」）绝不能被连成一条
-    if (b.truncated || b.stay_type === 'hourly' || b.guest_id == null) { out.push(b); return }
-    const k = `${b.guest_id}|${b.channel_id ?? 0}|${b.status}|${b.stay_type ?? 'normal'}`
-    const arr = groups.get(k)
-    if (arr) arr.push(b)
-    else groups.set(k, [b])
-  })
-  groups.forEach(list => {
-    list.sort((x, y) => x.check_in.localeCompare(y.check_in))
-    let run: CalBlock[] = []
-    const flush = () => {
-      if (!run.length) return
-      if (run.length === 1) { out.push(run[0]); run = []; return }
-      const first = run[0]
-      const last = run[run.length - 1]
-      out.push({
-        ...first,
-        check_out: last.check_out,
-        nights: last.col_start + last.nights - first.col_start,
-        // 欠/超徽章按整条汇总：应收、已收各自相加，余额同口径钳零
-        items_total: round2(run.reduce((s, x) => s + x.items_total, 0)),
-        paid_total: round2(run.reduce((s, x) => s + x.paid_total, 0)),
-        balance_due: Math.max(0, round2(run.reduce((s, x) => s + x.items_total - x.paid_total, 0))),
-        chain: run.slice(),
-      })
-      run = []
-    }
-    list.forEach(b => {
-      const prev = run[run.length - 1]
-      if (prev && prev.check_out === b.check_in) run.push(b)
-      else { flush(); run = [b] }
-    })
-    flush()
-  })
-  return out
-}
-
-/** 同房行内方块布局（评审定稿规则，design/prototype/rooms.html 同源）：
-    ① 相邻同客连住预订先合并为一条长条（见 mergeChains）；
-    ② 真方块（在住/未来/多晚存根）按列冲突贪心分轨——同列可证明 ≤2 笔，行高恒定；
-    ③ 当日入住当日退的窄存根（truncated + stub_nights==1，钟点房/当日往返）不画灰块，
-       按退房日聚合为格角「退房」角标（不限笔数，10 笔也只占一枚角标位）。 */
-function layoutRoomBlocks(blocks: CalBlock[]): {
-  lanes: { b: CalBlock; span: number; track: number; lane: number }[]
-  deps: { col: number; list: CalBlock[] }[]
-} {
-  const depMap = new Map<number, CalBlock[]>()
-  const real: { b: CalBlock; span: number; track: number; lane: number }[] = []
-  mergeChains(blocks).forEach(b => {
-    if (b.truncated && b.stub_nights === 1 && b.status === 'checked_out') {
-      const arr = depMap.get(b.col_start) ?? []
-      arr.push(b)
-      depMap.set(b.col_start, arr)
-      return
-    }
-    const span = b.truncated ? (b.stub_nights ?? 0) : b.nights
-    if (span <= 0) return // 存根整段窗外：无可视部分（「可售」虚纹已退役，空白即可售）
-    real.push({ b, span, track: 0, lane: 0 })
-  })
-  const occupied: Array<Array<[number, number]>> = []
-  real.sort((x, y) => x.b.col_start - y.b.col_start)
-  real.forEach(item => {
-    const s = item.b.col_start
-    const e = s + item.span - 1
-    // 贪心占轨：进第一条与 [s,e] 无冲突的轨（轨内方块互不重叠），全部冲突才开新轨。
-    // 不能写成「找到有冲突的轨就挤进去」——那样前后脚不重叠的预订会被排进新轨
-    // 压成 20px 小块，而真正同列重叠的两笔反而挤进同轨叠在一起。
-    let track = occupied.findIndex(tracks => tracks.every(([ls, le]) => e < ls || s > le))
-    if (track < 0) {
-      occupied.push([[s, e]])
-      track = occupied.length - 1
-    } else {
-      occupied[track].push([s, e])
-    }
-    item.track = track
-  })
-  // 轨位 → 视觉 lane：0=整行 42px；1=上轨 lane-1；2=下轨 lane-2（lane 取值与 CSS 类名对应）。
-  // 同列存在异轨邻居的方块必须压进轨带（20px），否则 42px 方块会与下轨叠画；
-  // 前后脚退住、列上无邻居的孤块保持整行（203 周婷今退 + 张三明入 ≠ 重叠）。
-  // 同列可证明 ≤2 笔，track ≥2 仅兜底（cap 到下轨）。
-  real.forEach(item => {
-    const s = item.b.col_start
-    const e = s + item.span - 1
-    const paired = real.some(o =>
-      o !== item && o.track !== item.track &&
-      o.b.col_start <= e && s <= o.b.col_start + o.span - 1)
-    item.lane = item.track > 0 ? Math.min(item.track + 1, 2) : paired ? 1 : 0
-  })
-  return {
-    lanes: real,
-    deps: [...depMap.entries()].sort((a, b) => a[0] - b[0]).map(([col, list]) => ({ col, list })),
-  }
 }
 
 /** 退房角标明细卡的状态包（anchor 用于跟随定位） */
@@ -249,10 +142,11 @@ function DesktopRooms() {
   const [payFoldOpen, setPayFoldOpen] = useState(true)
   const [otherFoldOpen, setOtherFoldOpen] = useState(false)
   const [payAdd, setPayAdd] = useState(false)
-  /** 应用内确认弹层（替代 window.confirm）：删除收款 / 取消预订 / 强制退房 */
+  /** 应用内确认弹层（替代 window.confirm）：删除收款 / 取消预订 / 未到店 / 强制退房 */
   const [delPay, setDelPay] = useState<{ rid: number; pay: Folio['payments'][number] } | null>(null)
   const [cancelRes, setCancelRes] = useState<Reservation | null>(null)
-  const [forceOut, setForceOut] = useState<{ id: number; bal: number } | null>(null)
+  const [noShowRes, setNoShowRes] = useState<Reservation | null>(null)
+  const [forceOut, setForceOut] = useState<{ id: number; bal: number; refund?: number } | null>(null)
   /** 拖动中的房号 → 高亮目标行 */
   const [dragOverRoom, setDragOverRoom] = useState<number | null>(null)
   /** 日历拖选中的多日范围（松手后用于开单） */
@@ -332,9 +226,10 @@ function DesktopRooms() {
     qc.invalidateQueries({ queryKey: ['dashboard'] })
     qc.invalidateQueries({ queryKey: ['reservations'] })
     qc.invalidateQueries({ queryKey: ['hourly-overtime'] })
-    // 详情与账目一并失效：入住/退房/延住后重新点开方块必须看到最新状态
+    // 详情、账目与操作日志一并失效：入住/退房/延住/改期后重新点开必须看到最新状态与日志
     qc.invalidateQueries({ queryKey: ['reservation'] })
     qc.invalidateQueries({ queryKey: ['folio'] })
+    qc.invalidateQueries({ queryKey: ['reservation-logs'] })
   }
 
   const resQuery = useQuery({
@@ -520,8 +415,11 @@ function DesktopRooms() {
       const g = calGeom()
       if (!g) return
       const curDays = board.data?.day_list.length ?? days
-      let col = Math.floor((ev.clientX - g.left - g.labW) / g.cellW)
-      col = Math.max(0, Math.min(Math.max(0, curDays - block.nights), col))
+      const rawCol = Math.floor((ev.clientX - g.left - g.labW) / g.cellW)
+      // 落点在左侧房型/房号列（rawCol < 0）时沿用原入住列，只换房不把日期改到过去
+      const col = rawCol < 0
+        ? block.col_start
+        : Math.max(0, Math.min(Math.max(0, curDays - block.nights), rawCol))
       const tRow = document.elementFromPoint(ev.clientX, ev.clientY)?.closest('.cal-room') as HTMLElement | null
 
       // 目标行按 data-room-id 数值匹配（不能用 .cal-lab 的 textContent：脏房标签带「设净」按钮，
@@ -539,12 +437,21 @@ function DesktopRooms() {
         toast('维修中的客房不可调入')
         return
       }
-      // 钟点房：改日期才拦（后端同口径），纯换房放行（仍占整日）
+      // 钟点房：改日期才拦（后端同口径），纯换房放行（只传 room_id，不携带日期字段）
       if (block.stay_type === 'hourly' && col !== block.col_start) {
         toast('钟点房预订不可改期，如需调整请延住或重新开单')
         return
       }
       if (targetRoom.id === room.id && col === block.col_start) return
+
+      if (block.stay_type === 'hourly') {
+        moveMut.mutate({
+          id: block.id,
+          body: { room_id: targetRoom.id },
+          label: `${block.guest_name}：${room.number} → ${targetRoom.number}（钟点 ${block.hours ?? 0} 小时）`,
+        })
+        return
+      }
 
       const newIn = (board.data?.day_list[col] ?? {}).date!
       // 必须使用真实住期 stayNights(block)，不能用窗口裁剪后的 block.nights，防止跨边界长住单被截断
@@ -571,7 +478,7 @@ function DesktopRooms() {
   }
 
   const moveMut = useMutation({
-    mutationFn: (p: { id: number; body: { room_id: number; check_in: string; check_out: string }; label: string }) =>
+    mutationFn: (p: { id: number; body: { room_id: number; check_in?: string; check_out?: string }; label: string }) =>
       api.patch(`/api/reservations/${p.id}`, p.body),
     onSuccess: (_d, p) => toast(`已调整：${p.label}`),
     onError: (e: any) => toast(e.message ?? '调整失败'),
@@ -733,7 +640,10 @@ function DesktopRooms() {
           created.push(r)
         } catch (e: any) {
           const roomNo = booking?.lines[i]?.room.room_number ?? `第 ${i + 1} 间`
-          throw Object.assign(e ?? new Error('创建失败'), { friendly: `第 ${i + 1} 间（${roomNo}）失败：${e?.message ?? '创建失败'}；前面 ${created.length} 间已创建成功` })
+          throw Object.assign(e ?? new Error('创建失败'), {
+            createdCount: created.length,
+            friendly: `第 ${i + 1} 间（${roomNo}）失败：${e?.message ?? '创建失败'}；前面 ${created.length} 间已创建成功`,
+          })
         }
       }
       return created
@@ -749,7 +659,15 @@ function DesktopRooms() {
       setBooking(null)
       invalidate()
     },
-    onError: (e: any) => toast(e.friendly ?? e.message ?? '创建失败'),
+    onError: (e: any) => {
+      toast(e.friendly ?? e.message ?? '创建失败')
+      // 部分成功时移除已创建的行并刷新房态盘，避免重提时撞已建房间 409
+      const done = Number(e?.createdCount ?? 0)
+      if (done > 0) {
+        setBooking(prev => (prev && prev.lines.length > done ? { lines: prev.lines.slice(done) } : null))
+        invalidate()
+      }
+    },
   })
 
   /* ---------- 房态操作 ---------- */
@@ -808,11 +726,10 @@ function DesktopRooms() {
       toast('登记信息与实收已更新')
       setEditRes(null)
       setDetailRes(null)
-      qc.invalidateQueries({ queryKey: ['reservation'] })
-      qc.invalidateQueries({ queryKey: ['folio'] })
-      invalidate()
     },
     onError: (e: any) => toast(e.message ?? '保存失败'),
+    // 即使第二次请求（paid-total）失败，第一次（registration）可能已生效，统一失效刷新防止界面脏数据
+    onSettled: invalidate,
   })
 
   /* ---------- 撤销入住（退回已确认、房态转空脏，收款保留） ---------- */
@@ -930,11 +847,12 @@ function DesktopRooms() {
     queryFn: () => api.get<Folio>(`/api/reservations/${paidRes!.id}/folio`),
   })
 
-  /* ---------- 预订操作日志（订单详情第二个 tab，懒加载） ---------- */
+  /* ---------- 预订操作日志（订单详情第二个 tab，懒加载；staleTime 0 确保操作后立即可见） ---------- */
   const logsQuery = useQuery({
     queryKey: ['reservation-logs', detailRes?.id],
     enabled: detailRes !== null && orderTab === 'logs',
     queryFn: () => api.get<OpLog[]>(`/api/reservations/${detailRes!.id}/logs`),
+    staleTime: 0,
   })
 
   // 打开详情抽屉时重置 tab 与折叠区（每次都从「订单详情」页进入）
@@ -963,8 +881,31 @@ function DesktopRooms() {
     : 0
   const orderSegmented = detailFolioData !== null && Math.abs(orderRoomCharge - orderRateBased) > 0.005
 
+  /* ---------- 按房缓存布局（拖选/拖动高亮更新时不再整盘重算 layoutRoomBlocks） ---------- */
+  const layoutByRoom = useMemo(() => {
+    const map = new Map<number, ReturnType<typeof layoutRoomBlocks>>()
+    for (const g of board.data?.groups ?? []) {
+      for (const rm of g.rooms) {
+        map.set(rm.id, layoutRoomBlocks(rm.blocks))
+      }
+    }
+    return map
+  }, [board.data])
+
   /* ---------- 渲染 ---------- */
-  if (board.isLoading || !board.data) return <Spinner />
+  if (board.isLoading) return <Spinner />
+  if (board.isError || !board.data) {
+    return (
+      <div className="card card-pad" style={{ textAlign: 'center', padding: '48px 24px' }}>
+        <p className="hint warn" style={{ marginBottom: 14 }}>
+          房态盘加载失败：{(board.error as any)?.message ?? '请检查网络后重试'}
+        </p>
+        <button type="button" className="btn btn-primary btn-sm" onClick={() => void board.refetch()}>
+          重新加载
+        </button>
+      </div>
+    )
+  }
   const bd = board.data
   const channelList = channels.data ?? []
 
@@ -1095,7 +1036,7 @@ function DesktopRooms() {
               </div>
               <div className="cal-type-rows">
               {g.rooms.map(room => {
-                const layout = layoutRoomBlocks(room.blocks)
+                const layout = layoutByRoom.get(room.id) ?? { lanes: [], deps: [] }
                 // 同列是否已有在住钟点方块：决定退房角标要不要缩成迷你号（86px 窄格放不下整尺寸）
                 const liveHourlyAt = (col: number) => layout.lanes.some(({ b, span }) =>
                   b.col_start <= col && col < b.col_start + span
@@ -1194,9 +1135,16 @@ function DesktopRooms() {
                             }}
                             onClick={(e) => {
                               if (justDraggedRef.current) return
-                              // 预订抽屉开着：点方块提示先完成开单；表单抽屉开着：忽略，防止详情被偷偷切走
-                              if (booking !== null) { toast('正在开单，请先提交或关闭右侧预订抽屉'); return }
-                              if (formDrawerOpen()) return
+                              // 预订抽屉开着：点方块提示先完成开单并阻止冒泡（防止父行 onCalClick 重复弹提示）；表单抽屉开着：忽略
+                              if (booking !== null) {
+                                e.stopPropagation()
+                                toast('正在开单，请先提交或关闭右侧预订抽屉')
+                                return
+                              }
+                              if (formDrawerOpen()) {
+                                e.stopPropagation()
+                                return
+                              }
                               if (chained) {
                                 e.stopPropagation()
                                 // 再点同一条 = 收起；点另一条 = 切换。
@@ -1448,6 +1396,9 @@ function DesktopRooms() {
                   {(detailR.status === 'pending' || detailR.status === 'confirmed') && (
                     <button className="btn btn-danger-ghost" onClick={() => setCancelRes(detailR)}>取消预订</button>
                   )}
+                  {(detailR.status === 'pending' || detailR.status === 'confirmed') && detailR.check_in <= todayIso() && (
+                    <button className="btn btn-ghost" onClick={() => setNoShowRes(detailR)}>未到店</button>
+                  )}
                   {detailR.status === 'checked_in' && (
                     <button className="btn btn-danger-ghost" onClick={() => { setUndoRes(detailR); setDetailRes(null) }}>撤销入住</button>
                   )}
@@ -1477,8 +1428,12 @@ function DesktopRooms() {
                             .then(() => { toast('退房完成，房态转空脏'); setDetailRes(null); invalidate() })
                             .catch((e: any) => {
                               if (e.status === 409) {
-                                // 未结清 → 应用内确认弹层（ConfirmDialog）再强制退房
-                                setForceOut({ id: detailR.id, bal: e.data?.detail?.balance_due ?? 0 })
+                                // 未结清或多收应退 → 应用内确认弹层（ConfirmDialog）再强制退房
+                                setForceOut({
+                                  id: detailR.id,
+                                  bal: e.data?.detail?.balance_due ?? 0,
+                                  refund: e.data?.detail?.refund_due ?? 0,
+                                })
                               } else toast(e.message)
                             })
                         }}
@@ -1528,9 +1483,12 @@ function DesktopRooms() {
               <div><span className="lab">订单金额</span><b className="val accent">{fmtMoney(detailFolioData.total_charge)}</b></div>
               <div><span className="lab">已付金额</span><b className="val accent">{fmtMoney(detailFolioData.total_paid)}</b></div>
               <div>
-                <span className="lab">还需付款</span>
-                {/* 超付（多收/更正实收后）balance_due 为负：按原型口径收口为 0，超付额看「已付金额」栏 */}
-                <b className="val danger">{fmtMoney(Math.max(0, detailFolioData.balance_due))}</b>
+                <span className="lab">{detailFolioData.total_paid > detailFolioData.total_charge ? '多收待退' : '还需付款'}</span>
+                <b className="val danger">
+                  {fmtMoney(detailFolioData.total_paid > detailFolioData.total_charge
+                    ? round2(detailFolioData.total_paid - detailFolioData.total_charge)
+                    : Math.max(0, detailFolioData.balance_due))}
+                </b>
                 {(detailR.status === 'pending' || detailR.status === 'confirmed') && detailFolioData.balance_due > 0 && (
                   <span className="sub">到店结清</span>
                 )}
@@ -1584,7 +1542,11 @@ function DesktopRooms() {
                   <td>{payMethodLabel(pms.data, p.method)}</td>
                   <td className="num">{fmtMoney(p.amount)}</td>
                   <td>{mdt(p.created_at)}</td>
-                  <td><button className="link-del" onClick={() => setDelPay({ rid: detailR.id, pay: p })}>删除</button></td>
+                  <td>
+                    {detailR.status === 'checked_out'
+                      ? <span className="muted" title="已退房订单不可直接删除收款，请使用底栏「更正实收」">—</span>
+                      : <button className="link-del" onClick={() => setDelPay({ rid: detailR.id, pay: p })}>删除</button>}
+                  </td>
                 </tr>
                         ))}
                       </tbody>
@@ -1685,19 +1647,46 @@ function DesktopRooms() {
         </ConfirmDialog>
       )}
 
-      {/* ---------- 强制退房确认（退房 409 未结清时；走原 force 请求） ---------- */}
+      {/* ---------- 标记未到店确认 ---------- */}
+      {noShowRes && (
+        <ConfirmDialog open onClose={() => setNoShowRes(null)} busy={resMut.isPending}
+          title="标记未到店" sub={`${noShowRes.guest_name} · ${noShowRes.code}`} confirmText="确认未到店"
+          onConfirm={() => { setNoShowRes(null); resMut.mutate({ path: `${noShowRes.id}/no-show`, label: '已标记未到店，房间已释放' }) }}>
+          <p className="confirm-msg">确定将该预订标记为「未到店」吗？</p>
+          {(noShowRes.paid_total ?? 0) > 0 && (
+            <div className="info-row"><span>已收款</span><span>{fmtMoney(noShowRes.paid_total ?? 0)}</span></div>
+          )}
+          <div className="danger-note">标记后将释放所占房号且不计入经营报表；已收款项将原样保留。</div>
+        </ConfirmDialog>
+      )}
+
+      {/* ---------- 强制退房确认（退房 409 未结清或多收应退时；走原 force 请求） ---------- */}
       {forceOut && (
         <ConfirmDialog open onClose={() => setForceOut(null)}
           title="强制退房" confirmText="强制退房"
           onConfirm={() => {
             const targetId = forceOut.id
+            const isRefund = (forceOut.refund ?? 0) > 0
             setForceOut(null)
             api.post(`/api/reservations/${targetId}/check-out`, { force: true })
-              .then(() => { toast('已强制退房（未结清转挂账）'); setDetailRes(null); invalidate() })
+              .then(() => {
+                toast(isRefund ? '已强制退房（存在多收待退款，请及时处理）' : '已强制退房（未结清转挂账）')
+                setDetailRes(null)
+                invalidate()
+              })
               .catch((e: any) => toast(e?.message ?? '强制退房失败'))
           }}>
-          <p className="confirm-msg">存在未结清账款 {fmtMoney(forceOut.bal)}，确定强制退房吗？</p>
-          <div className="danger-note">强制退房后未结清金额转挂账（订单保持欠款状态），可稍后补收；退房后房态转空脏。</div>
+          {(forceOut.refund ?? 0) > 0 ? (
+            <>
+              <p className="confirm-msg">存在多收应退款 {fmtMoney(forceOut.refund ?? 0)}，确定强制退房吗？</p>
+              <div className="danger-note">建议先点击「编辑 / 更正实收」冲减多收款后再退房；若直接强制退房，该笔将计入待退款统计，房态转空脏。</div>
+            </>
+          ) : (
+            <>
+              <p className="confirm-msg">存在未结清账款 {fmtMoney(forceOut.bal)}，确定强制退房吗？</p>
+              <div className="danger-note">强制退房后未结清金额转挂账（订单保持欠款状态），可稍后补收；退房后房态转空脏。</div>
+            </>
+          )}
         </ConfirmDialog>
       )}
 
@@ -2532,16 +2521,6 @@ function EditPaidDialog({ res, folio, busy, onClose, onConfirm }: {
       <p className="hint warn">减少已收会冲减收款记录（从最新一笔起），不生成退款凭证。</p>
     </Drawer>
   )
-}
-
-function toRoom(r: BoardRoom): Room {
-  return {
-    id: r.id, room_number: r.number, floor: r.floor, status: r.status,
-    notes: r.notes, room_type_id: 0,
-    room_type_name: r.room_type_name, base_price: r.base_price,
-    hourly_price: r.hourly_price ?? 0,
-    hourly_tiers: r.hourly_tiers ?? [],
-  }
 }
 
 /* ---------- 直接预订抽屉（多房累积：每行一间房，公共客人信息，逐行提交） ---------- */

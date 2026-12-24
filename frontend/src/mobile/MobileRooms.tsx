@@ -158,6 +158,7 @@ export default function MobileRooms() {
     queryKey: ['reservation-logs', detailResId],
     enabled: detailResId !== null && orderTab === 'logs',
     queryFn: () => api.get<OpLog[]>(`/api/reservations/${detailResId}/logs`),
+    staleTime: 0,
   })
 
   useEffect(() => {
@@ -174,6 +175,7 @@ export default function MobileRooms() {
     qc.invalidateQueries({ queryKey: ['reservation'] })
     qc.invalidateQueries({ queryKey: ['reservations'] })
     qc.invalidateQueries({ queryKey: ['folio'] })
+    qc.invalidateQueries({ queryKey: ['reservation-logs'] })
     qc.invalidateQueries({ queryKey: ['hourly-overtime'] })
   }, [qc])
 
@@ -186,7 +188,7 @@ export default function MobileRooms() {
   })
 
   const moveMut = useMutation({
-    mutationFn: (p: { id: number; body: { room_id: number; check_in: string; check_out: string }; label: string }) =>
+    mutationFn: (p: { id: number; body: { room_id: number; check_in?: string; check_out?: string }; label: string }) =>
       api.patch(`/api/reservations/${p.id}`, p.body),
     onSuccess: (_d, p) => { hapticLight(); toast(`已调整：${p.label}`); setMoveMode(null); invalidate() },
     onError: (e: any) => toast(e.message ?? '调整失败'),
@@ -215,6 +217,7 @@ export default function MobileRooms() {
         } catch (e: any) {
           const roomNo = bookLines[i]?.room.room_number ?? `第 ${i + 1} 间`
           throw Object.assign(e ?? new Error('创建失败'), {
+            createdCount: created.length,
             friendly: `第 ${i + 1} 间（${roomNo}）失败：${e?.message ?? '创建失败'}${created.length ? `；前面 ${created.length} 间已成功` : ''}`,
           })
         }
@@ -233,7 +236,16 @@ export default function MobileRooms() {
       setSelections([])
       invalidate()
     },
-    onError: (e: any) => toast(e.friendly ?? e.message ?? '创建失败'),
+    onError: (e: any) => {
+      toast(e.friendly ?? e.message ?? '创建失败')
+      const done = Number(e?.createdCount ?? 0)
+      if (done > 0) {
+        setBookLines(prev => (prev.length > done ? prev.slice(done) : []))
+        if (bookLines.length <= done) setBookOpen(false)
+        setSelections([])
+        invalidate()
+      }
+    },
   })
 
   const resActionMut = useMutation({
@@ -300,8 +312,9 @@ export default function MobileRooms() {
       await api.patch(`/api/reservations/${p.id}/registration`, p.reg)
       await api.patch(`/api/reservations/${p.id}/paid-total`, p.paid)
     },
-    onSuccess: () => { toast('登记信息与实收已更新'); setEditInRes(null); invalidate() },
+    onSuccess: () => { toast('登记信息与实收已更新'); setEditInRes(null) },
     onError: (e: any) => toast(e.message ?? '保存失败'),
+    onSettled: invalidate,
   })
 
   const editPaidMut = useMutation({
@@ -524,10 +537,22 @@ export default function MobileRooms() {
   const detailR = detailResQuery.data ?? null
   const detailFolio = detailFolioQuery.data ?? null
 
-  if (board.isLoading || !bd) {
+  if (board.isLoading) {
     return (
       <div className="m-rooms-page">
         <Spinner />
+      </div>
+    )
+  }
+  if (board.isError || !bd) {
+    return (
+      <div className="m-rooms-page" style={{ padding: 24, textAlign: 'center', justifyContent: 'center' }}>
+        <p className="hint warn" style={{ marginBottom: 14 }}>
+          房态盘加载失败：{(board.error as any)?.message ?? '请检查网络后重试'}
+        </p>
+        <button type="button" className="m-btn primary" onClick={() => void board.refetch()}>
+          重新加载
+        </button>
       </div>
     )
   }
@@ -942,6 +967,15 @@ export default function MobileRooms() {
                 disabled={moveMut.isPending}
                 onClick={() => {
                   const pt = moveMode.pendingTarget!
+                  if (moveMode.block.stay_type === 'hourly') {
+                    // 钟点房仅换房：不提交 check_in / check_out，避免触发后端改期拦截
+                    moveMut.mutate({
+                      id: moveMode.block.id,
+                      body: { room_id: pt.room.id },
+                      label: `${moveMode.block.guest_name} → ${pt.room.number}（钟点 ${moveMode.block.hours ?? 0} 小时）`,
+                    })
+                    return
+                  }
                   const n = stayNights(moveMode.block)
                   const newIn = bd.day_list[pt.col].date
                   const newOut = addDaysIso(newIn, n)
@@ -1134,6 +1168,27 @@ export default function MobileRooms() {
             <button type="button" className="m-btn ghost" aria-label="更多操作" onClick={() => setMoreActionsOpen(true)}>
               <MoreHorizontal size={17} />
             </button>
+            {(detailR.status === 'pending' || detailR.status === 'confirmed') && detailR.check_in <= todayIso() && (
+              <button
+                type="button"
+                className="m-act-item"
+                onClick={() => {
+                  setMoreActionsOpen(false)
+                  const paid = detailFolio?.total_paid ?? detailR.paid_total ?? 0
+                  setConfirmState({
+                    title: '标记未到店',
+                    sub: `${detailR.guest_name} · ${detailR.code}`,
+                    msg: `确定将该预订标记为「未到店」吗？${paid > 0 ? `（已收款 ${fmtMoney(paid)} 将保留）` : ''}`,
+                    dangerNote: '标记后将释放所占房号且不计入经营报表；已收款项原样保留。',
+                    confirmText: '确认未到店',
+                    onConfirm: () => resActionMut.mutate({ path: `${detailR.id}/no-show`, label: '已标记未到店，房间已释放' }),
+                  })
+                }}
+              >
+                <span>标记未到店</span>
+                <span className="hint">释放房间，已收款保留</span>
+              </button>
+            )}
             {(detailR.status === 'pending' || detailR.status === 'confirmed') && (
               <>
                 {detailR.status === 'pending' ? (
@@ -1184,11 +1239,16 @@ export default function MobileRooms() {
                       .catch((e: any) => {
                         if (e.status === 409) {
                           const bal = e.data?.detail?.balance_due ?? 0
+                          const refund = e.data?.detail?.refund_due ?? 0
                           setConfirmState({
-                            title: '未结清强制退房',
+                            title: refund > 0 ? '多收待退强制退房' : '未结清强制退房',
                             sub: `${detailR.guest_name} · ${detailR.code}`,
-                            msg: `存在未结清账款 ${fmtMoney(bal)}，确定强制退房吗？`,
-                            dangerNote: '强制退房后未结清金额转挂账，可稍后补收；退房后房态转空脏。',
+                            msg: refund > 0
+                              ? `存在多收应退款 ${fmtMoney(refund)}，确定强制退房吗？`
+                              : `存在未结清账款 ${fmtMoney(bal)}，确定强制退房吗？`,
+                            dangerNote: refund > 0
+                              ? '建议先「编辑登记与实收」冲减多收款后再退房；强制退房后该笔将计入待退款统计，房态转空脏。'
+                              : '强制退房后未结清金额转挂账，可稍后补收；退房后房态转空脏。',
                             confirmText: '强制退房',
                             onConfirm: () => {
                               api.post(`/api/reservations/${detailR.id}/check-out`, { force: true })
@@ -1324,20 +1384,22 @@ export default function MobileRooms() {
                         <small>{mdt(p.created_at)}{p.remark ? ` · ${p.remark}` : ''}</small>
                       </div>
                       <span className="amt">{fmtMoney(p.amount)}</span>
-                      <button
-                        type="button"
-                        className="del"
-                        onClick={() => setConfirmState({
-                          title: '删除收款',
-                          sub: `${detailR.guest_name} · ${detailR.code}`,
-                          msg: `确定删除这笔 ${payMethodLabel(pms.data, p.method)} ${fmtMoney(p.amount)} 吗？`,
-                          dangerNote: `删除后账单余额将增加 ${fmtMoney(p.amount)}，且不生成退款凭证。`,
-                          confirmText: '删除',
-                          onConfirm: () => delPayMut.mutate({ rid: detailR.id, pid: p.id }),
-                        })}
-                      >
-                        删除
-                      </button>
+                      {detailR.status !== 'checked_out' && (
+                        <button
+                          type="button"
+                          className="del"
+                          onClick={() => setConfirmState({
+                            title: '删除收款',
+                            sub: `${detailR.guest_name} · ${detailR.code}`,
+                            msg: `确定删除这笔 ${payMethodLabel(pms.data, p.method)} ${fmtMoney(p.amount)} 吗？`,
+                            dangerNote: `删除后账单余额将增加 ${fmtMoney(p.amount)}，且不生成退款凭证。`,
+                            confirmText: '删除',
+                            onConfirm: () => delPayMut.mutate({ rid: detailR.id, pid: p.id }),
+                          })}
+                        >
+                          删除
+                        </button>
+                      )}
                     </div>
                   ))
                 )
@@ -1414,6 +1476,27 @@ export default function MobileRooms() {
                 <span className="hint">改姓名/天数/房费/已收</span>
               </button>
             )}
+            {(detailR.status === 'pending' || detailR.status === 'confirmed') && detailR.check_in <= todayIso() && (
+              <button
+                type="button"
+                className="m-act-item"
+                onClick={() => {
+                  setMoreActionsOpen(false)
+                  const paid = detailFolio?.total_paid ?? detailR.paid_total ?? 0
+                  setConfirmState({
+                    title: '标记未到店',
+                    sub: `${detailR.guest_name} · ${detailR.code}`,
+                    msg: `确定将该预订标记为「未到店」吗？${paid > 0 ? `（已收款 ${fmtMoney(paid)} 将保留）` : ''}`,
+                    dangerNote: '标记后将释放所占房号且不计入经营报表；已收款项原样保留。',
+                    confirmText: '确认未到店',
+                    onConfirm: () => resActionMut.mutate({ path: `${detailR.id}/no-show`, label: '已标记未到店，房间已释放' }),
+                  })
+                }}
+              >
+                <span>标记未到店</span>
+                <span className="hint">释放房间，已收款保留</span>
+              </button>
+            )}
             {(detailR.status === 'pending' || detailR.status === 'confirmed') && (
               <button
                 type="button"
@@ -1422,6 +1505,27 @@ export default function MobileRooms() {
               >
                 <span>编辑预订信息</span>
                 <span className="hint">改客人/日期/总价/备注</span>
+              </button>
+            )}
+            {(detailR.status === 'pending' || detailR.status === 'confirmed') && detailR.check_in <= todayIso() && (
+              <button
+                type="button"
+                className="m-act-item"
+                onClick={() => {
+                  setMoreActionsOpen(false)
+                  const paid = detailFolio?.total_paid ?? detailR.paid_total ?? 0
+                  setConfirmState({
+                    title: '标记未到店',
+                    sub: `${detailR.guest_name} · ${detailR.code}`,
+                    msg: `确定将该预订标记为「未到店」吗？${paid > 0 ? `（已收款 ${fmtMoney(paid)} 将保留）` : ''}`,
+                    dangerNote: '标记后将释放所占房号且不计入经营报表；已收款项原样保留。',
+                    confirmText: '确认未到店',
+                    onConfirm: () => resActionMut.mutate({ path: `${detailR.id}/no-show`, label: '已标记未到店，房间已释放' }),
+                  })
+                }}
+              >
+                <span>标记未到店</span>
+                <span className="hint">释放房间，已收款保留</span>
               </button>
             )}
             {(detailR.status === 'pending' || detailR.status === 'confirmed') && (
@@ -2037,7 +2141,27 @@ function MobileEditInHouseSheet({ res, channels, busy, onClose, onConfirm }: {
   const unitPrice = units > 0 ? round2(total / units) : 0
   const curPaid = folio?.total_paid ?? 0
   const paidValue = paidText ?? (folio ? String(curPaid) : '')
-  const paidAmount = Math.max(0, round2(Number(paidValue) || 0))
+  const paidEmpty = paidValue.trim() === ''
+  const paidAmount = paidEmpty ? curPaid : Math.max(0, round2(Number(paidValue) || 0))
+  const willReducePaid = !paidEmpty && paidAmount < curPaid
+  const [confirmReduce, setConfirmReduce] = useState(false)
+
+  useEffect(() => { setConfirmReduce(false) }, [paidValue])
+
+  const doSave = () => {
+    if (willReducePaid && !confirmReduce) {
+      setConfirmReduce(true)
+      return
+    }
+    onConfirm({
+      guest_name: name,
+      guest_phone: phone,
+      ...(hourly ? {} : { nights }),
+      ...(totalTouched || nightsTouched ? { rate: unitPrice, total_amount: total } : {}),
+      channel_id: channelId,
+      notes,
+    }, { amount: paidAmount, method })
+  }
 
   return (
     <BottomSheet
@@ -2050,18 +2174,11 @@ function MobileEditInHouseSheet({ res, channels, busy, onClose, onConfirm }: {
           <button type="button" className="m-btn ghost" onClick={onClose}>取消</button>
           <button
             type="button"
-            className="m-btn primary grow"
-            disabled={busy || !name.trim() || !folio}
-            onClick={() => onConfirm({
-              guest_name: name,
-              guest_phone: phone,
-              ...(hourly ? {} : { nights }),
-              ...(totalTouched || nightsTouched ? { rate: unitPrice, total_amount: total } : {}),
-              channel_id: channelId,
-              notes,
-            }, { amount: paidAmount, method })}
+            className={`m-btn ${confirmReduce ? 'danger-ghost' : 'primary'} grow`}
+            disabled={busy || !name.trim() || !folio || paidEmpty}
+            onClick={doSave}
           >
-            保存修改
+            {confirmReduce ? `确认冲减 ${fmtMoney(round2(curPaid - paidAmount))}` : '保存修改'}
           </button>
         </>
       }
@@ -2128,6 +2245,12 @@ function MobileEditInHouseSheet({ res, channels, busy, onClose, onConfirm }: {
       <div className="m-f-group" style={{ paddingTop: 10, borderTop: '1px solid var(--hairline-soft)' }}>
         <label className="m-f-label">已收总额 (元 · 当前 {folio ? fmtMoney(curPaid) : '…'})</label>
         <input className="input" inputMode="decimal" value={paidValue} onChange={e => setPaidText(moneyInputText(e.target.value))} />
+        {paidEmpty && <p className="hint warn" style={{ marginTop: 6 }}>请输入已收总额（如确需清零请明确输入 0）</p>}
+        {confirmReduce && (
+          <div className="danger-note" style={{ marginTop: 8 }}>
+            将把已收总额从 <b>{fmtMoney(curPaid)}</b> 降至 <b>{fmtMoney(paidAmount)}</b>（冲减 <b>{fmtMoney(round2(curPaid - paidAmount))}</b>，无退款凭证）。请再次点击下方按钮确认。
+          </div>
+        )}
       </div>
       <div className="m-f-group">
         <label className="m-f-label">补收方式</label>
@@ -2164,7 +2287,12 @@ function MobileEditPaidSheet({ res, busy, onClose, onConfirm }: {
     if (codes.length && !codes.includes(method)) setMethod(codes[0])
   }, [pms.data, method])
   const value = amountText ?? (folio ? String(cur) : '')
-  const amount = Math.max(0, round2(Number(value) || 0))
+  const isEmpty = value.trim() === ''
+  const amount = isEmpty ? cur : Math.max(0, round2(Number(value) || 0))
+  const willReduce = !isEmpty && amount < cur
+  const [confirmReduce, setConfirmReduce] = useState(false)
+
+  useEffect(() => { setConfirmReduce(false) }, [value])
 
   return (
     <BottomSheet
@@ -2175,8 +2303,19 @@ function MobileEditPaidSheet({ res, busy, onClose, onConfirm }: {
       foot={
         <>
           <button type="button" className="m-btn ghost" onClick={onClose}>取消</button>
-          <button type="button" className="m-btn primary grow" disabled={busy || !folio} onClick={() => onConfirm({ amount, method })}>
-            保存修改
+          <button
+            type="button"
+            className={`m-btn ${confirmReduce ? 'danger-ghost' : 'primary'} grow`}
+            disabled={busy || !folio || isEmpty}
+            onClick={() => {
+              if (willReduce && !confirmReduce) {
+                setConfirmReduce(true)
+                return
+              }
+              onConfirm({ amount, method })
+            }}
+          >
+            {confirmReduce ? `确认冲减 ${fmtMoney(round2(cur - amount))}` : '保存修改'}
           </button>
         </>
       }
@@ -2186,6 +2325,12 @@ function MobileEditPaidSheet({ res, busy, onClose, onConfirm }: {
       <div className="m-f-group">
         <label className="m-f-label">目标已收总额 (元)</label>
         <input className="input" inputMode="decimal" value={value} onChange={e => setAmountText(moneyInputText(e.target.value))} />
+        {isEmpty && <p className="hint warn" style={{ marginTop: 6 }}>请输入目标金额（如确需清零请明确输入 0）</p>}
+        {confirmReduce && (
+          <div className="danger-note" style={{ marginTop: 8 }}>
+            将把已收总额从 <b>{fmtMoney(cur)}</b> 降至 <b>{fmtMoney(amount)}</b>（冲减 <b>{fmtMoney(round2(cur - amount))}</b>，无退款凭证）。请再次点击下方按钮确认。
+          </div>
+        )}
       </div>
       <div className="m-f-group">
         <label className="m-f-label">补收方式</label>

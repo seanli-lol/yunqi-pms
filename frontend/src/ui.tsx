@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react'
 import { X } from 'lucide-react'
+import { useBackHandler } from './mobile/platform'
 
 /* ---------- Toast ---------- */
 const ToastCtx = createContext<(msg: string) => void>(() => {})
@@ -41,6 +42,9 @@ export function Overlay({ open, onClose, children, drawer = false, passthrough =
   /** 透明遮罩 + 点击穿透到背景（房态盘抽屉开着仍可点日历）；此时不加 body 滚动锁 */
   passthrough?: boolean
 }) {
+  // Android 硬件/手势返回键统一拦截：收款、入住、延住、编辑预订等共享 Dialog 打开时按返回只关弹层不退 App
+  useBackHandler(open && !passthrough, onClose)
+
   useEffect(() => {
     if (!open || passthrough) return
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose() }

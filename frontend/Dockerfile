@@ -2,9 +2,9 @@
 FROM node:22-alpine AS build
 
 WORKDIR /app
-# 构建期可注入：NPM_REGISTRY 换国内源；VITE_DEMO_HINT=off 隐藏登录页演示账号提示
+# 构建期可注入：NPM_REGISTRY 换国内源；VITE_DEMO_HINT=on 时才显示登录页演示账号提示（缺省关闭）
 ARG NPM_REGISTRY=https://registry.npmjs.org
-ARG VITE_DEMO_HINT=on
+ARG VITE_DEMO_HINT=off
 COPY package.json package-lock.json ./
 RUN npm config set registry "${NPM_REGISTRY}" && npm ci
 

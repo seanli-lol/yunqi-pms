@@ -17,8 +17,8 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
 from app.db import get_db
-from app.deps import (blocking_ids, can_access_hotel, fmt_money, free_rooms, get_current_user,
-                      lock_rooms_for_write, log_op, money, require_roles, resolve_hotel_id)
+from app.deps import (assert_hotel_active, blocking_ids, can_access_hotel, fmt_money, free_rooms,
+                      get_current_user, lock_rooms_for_write, log_op, money, require_roles, resolve_hotel_id)
 from app.models import Channel, FolioItem, Guest, HourlyRate, OtaAlert, Reservation, Room, RoomType, User
 from app.routers.reservations import (cancel_reservation_in_tx, gen_code, res_out,
                                       room_charge_total_of, upsert_guest)
@@ -59,7 +59,7 @@ def _stay_span(body: OtaOrderBody | OtaModifyBody):
         return body.check_in, body.check_in + timedelta(days=1), body.hours, True
     if body.hours:
         raise HTTPException(400, "仅钟点房可指定入住时长")
-    if body.check_out <= body.check_in:
+    if body.check_out is None or body.check_out <= body.check_in:
         raise HTTPException(400, "离店日期必须晚于入住日期")
     nights = (body.check_out - body.check_in).days
     if nights > _MAX_OTA_NIGHTS:
@@ -139,6 +139,7 @@ def sync_order(body: OtaOrderBody, hotel_id: int | None = None,
                user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     require_roles(user, _OTA_ROLES, "无权限执行 OTA 同步")
     hid = resolve_hotel_id(db, user, hotel_id)
+    assert_hotel_active(db, hid)
     ch = _channel(db, hid, body.channel_id)
     if not ch.is_active:
         raise HTTPException(400, f"预订渠道「{ch.name}」已停用")
@@ -212,6 +213,7 @@ def sync_cancel(body: OtaCancelBody, hotel_id: int | None = None,
                 user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     require_roles(user, _OTA_ROLES, "无权限执行 OTA 同步")
     hid = resolve_hotel_id(db, user, hotel_id)
+    assert_hotel_active(db, hid)
     ch = _channel(db, hid, body.channel_id)
     ref = _ref(body.external_ref)
     rows = _rows_of(db, hid, ch.id, ref)
@@ -251,6 +253,7 @@ def sync_modify(body: OtaModifyBody, hotel_id: int | None = None,
     """改签：按间序号逐间对齐，原地改已登记的预订。"""
     require_roles(user, _OTA_ROLES, "无权限执行 OTA 同步")
     hid = resolve_hotel_id(db, user, hotel_id)
+    assert_hotel_active(db, hid)
     ch = _channel(db, hid, body.channel_id)
     ref = _ref(body.external_ref)
     new_ref = _ref(body.new_external_ref) if body.new_external_ref.strip() else ref
@@ -376,6 +379,7 @@ def sync_guest_name(body: OtaGuestBody, hotel_id: int | None = None,
     """渠道建单时只给了打码名（刘*）→ 读到全名后改挂到全名客户档案。"""
     require_roles(user, _OTA_ROLES, "无权限执行 OTA 同步")
     hid = resolve_hotel_id(db, user, hotel_id)
+    assert_hotel_active(db, hid)
     ch = _channel(db, hid, body.channel_id)
     ref = _ref(body.external_ref)
     name = body.guest_name.strip()[:40]

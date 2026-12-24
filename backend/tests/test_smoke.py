@@ -2061,11 +2061,17 @@ def test_multi_hotel_staff_binding():
     r = client.get(f"/api/reservations/{rid}", headers=h2)
     assert r.status_code == 200, r.text
 
-    # 越权店（千岛湖）：resolve 对未绑定店回落主店（不报错），但该店数据 404
+    # 越权店（千岛湖）：筹备中（is_active=False）默认拦建单 400；启用后建一笔预订，越权员工取详情应 404
     qiandao = next(x for x in hotels if "千岛湖店" in x["name"])
-    # 千岛湖大床房里建一笔预订（由超级管理员操作），越权员工取详情应 404
     types_q = client.get(f"/api/room-types?hotel_id={qiandao['id']}", headers=admin).json()
     t_big_q = next(t for t in types_q if t["name"] == "大床房")
+    r_prep = client.post(f"/api/reservations?hotel_id={qiandao['id']}", headers=admin, json={
+        "guest_name": "千岛客", "guest_phone": "13755557777",
+        "check_in": cin, "check_out": (date.today() + timedelta(days=1)).isoformat(),
+        "room_type_id": t_big_q["id"], "status": "confirmed",
+    })
+    assert r_prep.status_code == 400
+    assert client.patch(f"/api/hotels/{qiandao['id']}", headers=admin, json={"is_active": True}).status_code == 200
     r = client.post(f"/api/reservations?hotel_id={qiandao['id']}", headers=admin, json={
         "guest_name": "千岛客", "guest_phone": "13755557777",
         "check_in": cin, "check_out": (date.today() + timedelta(days=1)).isoformat(),
@@ -2073,6 +2079,7 @@ def test_multi_hotel_staff_binding():
     })
     assert r.status_code == 200, r.text
     rid_q = r.json()["id"]
+    assert client.patch(f"/api/hotels/{qiandao['id']}", headers=admin, json={"is_active": False}).status_code == 200
     r = client.get(f"/api/reservations/{rid_q}", headers=h2)
     assert r.status_code == 404  # 未绑定的店 → can_access_hotel 拒绝
 
@@ -2633,3 +2640,160 @@ def test_revenue_reconciliation_and_total_amount():
     # 清理远期测试预订
     for rid in (rid_multi, rid_pend, rid_h1):
         client.post(f"/api/reservations/{rid}/cancel", headers=h)
+
+
+def test_audit_report_fixes_2026_12_24():
+    """2026-12-24 全面审查修复回归测试：
+    - 钟点房换房（仅传 room_id 或日期未变均放行；改日期仍 400）& 钟点房建单可省略 check_out
+    - 已退房禁止直接删除收款 + 多收退房 409 提示应退款 + 仪表盘/列表暴露 refund_due & refund_count
+    - 房态盘 remain 把 pending 算作占房
+    - 已停用渠道手工建单/改渠道 400
+    - 未到店（no_show）接口释放占房并保留预收款
+    - 筹备中酒店（is_active=False）拦截建单与 OTA 同步
+    - 预订 / 客户列表支持 limit/offset 分页与 X-Total-Count 响应头
+    """
+    from datetime import date, timedelta
+    from app.routers.auth import _login_attempts
+    _login_attempts.clear()
+
+    admin_h = _headers(_login("admin")["token"])
+    staff_h = _headers(_login("wanglin")["token"])
+    today = date.today()
+    far_day = today + timedelta(days=120)
+    far_next = far_day + timedelta(days=1)
+
+    types = client.get("/api/room-types", headers=staff_h).json()
+    big_rt = next(t for t in types if t["hourly_rates"])
+    rooms = [rm for rm in client.get("/api/rooms", headers=staff_h).json()
+             if rm["room_type_id"] == big_rt["id"] and rm["status"] != "maintenance"]
+    assert len(rooms) >= 3
+    r_a, r_b, r_c = rooms[0], rooms[1], rooms[2]
+
+    # 1) 钟点房建单可省略 check_out；全日房省略 check_out → 400
+    r_norm_no_out = client.post("/api/reservations", headers=staff_h, json={
+        "guest_name": "缺离店日客", "room_id": r_a["id"],
+        "check_in": far_day.isoformat(), "stay_type": "normal", "status": "confirmed",
+    })
+    assert r_norm_no_out.status_code == 400
+
+    r_hr = client.post("/api/reservations", headers=staff_h, json={
+        "guest_name": "钟点换房客", "guest_phone": "13988881111",
+        "room_id": r_a["id"], "check_in": far_day.isoformat(),
+        "stay_type": "hourly", "hours": 3, "status": "confirmed",
+    })
+    assert r_hr.status_code == 200, r_hr.text
+    hr_id = r_hr.json()["id"]
+    assert r_hr.json()["check_out"] == far_next.isoformat()
+
+    # 2) 钟点房纯换房：只传 room_id 成功；传未变日期也成功；改日期仍 400
+    r_sw1 = client.patch(f"/api/reservations/{hr_id}", headers=staff_h, json={"room_id": r_b["id"]})
+    assert r_sw1.status_code == 200 and r_sw1.json()["room_id"] == r_b["id"], r_sw1.text
+    r_sw2 = client.patch(f"/api/reservations/{hr_id}", headers=staff_h, json={
+        "room_id": r_a["id"], "check_in": far_day.isoformat(), "check_out": far_next.isoformat(),
+    })
+    assert r_sw2.status_code == 200 and r_sw2.json()["room_id"] == r_a["id"], r_sw2.text
+    r_sw_bad = client.patch(f"/api/reservations/{hr_id}", headers=staff_h, json={
+        "room_id": r_b["id"], "check_in": far_next.isoformat(),
+        "check_out": (far_next + timedelta(days=1)).isoformat(),
+    })
+    assert r_sw_bad.status_code == 400
+
+    # 3) 房态盘 remain 将 pending 计入占房
+    bd_before = client.get(f"/api/rooms/board?start={far_day.isoformat()}&days=1", headers=staff_h).json()
+    rem_before = bd_before["remain"][0]
+    r_pend = client.post("/api/reservations", headers=staff_h, json={
+        "guest_name": "待确认占房客", "room_id": r_b["id"],
+        "check_in": far_day.isoformat(), "check_out": far_next.isoformat(),
+        "status": "pending",
+    })
+    assert r_pend.status_code == 200, r_pend.text
+    bd_after = client.get(f"/api/rooms/board?start={far_day.isoformat()}&days=1", headers=staff_h).json()
+    assert bd_after["remain"][0] == rem_before - 1
+
+    # 4) 已停用渠道：手工建单与编辑切换渠道均 400
+    ch_new = client.post("/api/channels", headers=staff_h, json={"name": "临时停用渠道", "color": "#123456"}).json()
+    assert client.patch(f"/api/channels/{ch_new['id']}", headers=staff_h, json={"is_active": False}).status_code == 200
+    r_ch_bad = client.post("/api/reservations", headers=staff_h, json={
+        "guest_name": "停用渠道客", "room_id": r_c["id"],
+        "check_in": far_day.isoformat(), "check_out": far_next.isoformat(),
+        "channel_id": ch_new["id"], "status": "confirmed",
+    })
+    assert r_ch_bad.status_code == 400
+    r_ch_edit = client.patch(f"/api/reservations/{r_pend.json()['id']}", headers=staff_h,
+                             json={"channel_id": ch_new["id"]})
+    assert r_ch_edit.status_code == 400
+
+    # 5) 未到店（no_show）：未来单不可标记 400；当日单可标记并释放房间 + 保留预收款
+    assert client.post(f"/api/reservations/{r_pend.json()['id']}/no-show", headers=staff_h).status_code == 400
+    ns_room = client.post("/api/rooms", headers=staff_h, json={
+        "room_number": "8801", "floor": 8, "room_type_id": big_rt["id"],
+    }).json()
+    ov_room = client.post("/api/rooms", headers=staff_h, json={
+        "room_number": "8802", "floor": 8, "room_type_id": big_rt["id"],
+    }).json()
+    r_ns = client.post("/api/reservations", headers=staff_h, json={
+        "guest_name": "爽约测试客", "room_id": ns_room["id"],
+        "check_in": today.isoformat(), "check_out": (today + timedelta(days=1)).isoformat(),
+        "status": "confirmed", "deposit_amount": 100, "deposit_method": "cash", "deposit_remark": "订金",
+    })
+    assert r_ns.status_code == 200, r_ns.text
+    ns_id = r_ns.json()["id"]
+    r_ns_act = client.post(f"/api/reservations/{ns_id}/no-show", headers=staff_h)
+    assert r_ns_act.status_code == 200 and r_ns_act.json()["status"] == "no_show", r_ns_act.text
+    assert r_ns_act.json()["paid_total"] == 100
+    # 房间已释放，可立即再订
+    r_rebook = client.post("/api/reservations", headers=staff_h, json={
+        "guest_name": "续订测试客", "room_id": ns_room["id"],
+        "check_in": today.isoformat(), "check_out": (today + timedelta(days=1)).isoformat(),
+        "status": "confirmed",
+    })
+    assert r_rebook.status_code == 200, r_rebook.text
+
+    # 6) 已退房禁止直接删款 + 多收退房 409 + refund_due / dashboard refund_count
+    r_ov = client.post("/api/reservations", headers=staff_h, json={
+        "guest_name": "多收退房客", "room_id": ov_room["id"],
+        "check_in": today.isoformat(), "check_out": (today + timedelta(days=1)).isoformat(),
+        "rate": 480, "status": "confirmed",
+    })
+    assert r_ov.status_code == 200, r_ov.text
+    ov_id = r_ov.json()["id"]
+    assert client.post(f"/api/reservations/{ov_id}/check-in", headers=staff_h,
+                       json={"room_id": ov_room["id"], "amount_received": 600, "payment_method": "cash"}).status_code == 200
+    # 多收 ¥120，非强制退房拦截 409 并返回 refund_due
+    r_co_block = client.post(f"/api/reservations/{ov_id}/check-out", headers=staff_h,
+                             json={"force": False, "payments": []})
+    assert r_co_block.status_code == 409, r_co_block.text
+    assert r_co_block.json()["detail"]["refund_due"] == 120.0
+    # 强制退房后 refund_due=120 且 dashboard 暴露待退款统计
+    r_co_ok = client.post(f"/api/reservations/{ov_id}/check-out", headers=staff_h,
+                          json={"force": True, "payments": []})
+    assert r_co_ok.status_code == 200 and r_co_ok.json()["refund_due"] == 120.0, r_co_ok.text
+    dash = client.get("/api/dashboard", headers=staff_h).json()
+    assert dash["refund_count"] >= 1 and dash["refund_amount"] >= 120.0
+    # 已退房订单禁止直接 DELETE 收款（必须走更正实收或撤销退房）
+    ov_folio = client.get(f"/api/reservations/{ov_id}/folio", headers=staff_h).json()
+    ov_pid = ov_folio["payments"][0]["id"]
+    assert client.delete(f"/api/reservations/{ov_id}/payments/{ov_pid}", headers=staff_h).status_code == 400
+
+    # 7) 筹备中酒店（千岛湖店 is_active=False）拦截 OTA 同步 400
+    hotels = client.get("/api/hotels", headers=admin_h).json()
+    qiandao = next(x for x in hotels if "千岛湖店" in x["name"])
+    q_ch = client.get(f"/api/channels?hotel_id={qiandao['id']}", headers=admin_h).json()[0]
+    q_rt = client.get(f"/api/room-types?hotel_id={qiandao['id']}", headers=admin_h).json()[0]
+    r_ota_prep = client.post(f"/api/ota/orders?hotel_id={qiandao['id']}", headers=admin_h, json={
+        "channel_id": q_ch["id"], "external_ref": "PREP-OTA-001", "guest_name": "筹备OTA客",
+        "room_type_id": q_rt["id"], "room_count": 1,
+        "check_in": far_day.isoformat(), "check_out": far_next.isoformat(), "settle_total": 300,
+    })
+    assert r_ota_prep.status_code == 400
+
+    # 8) 分页与 X-Total-Count + SQL 搜索
+    r_page = client.get("/api/reservations?limit=2&offset=0", headers=staff_h)
+    assert r_page.status_code == 200
+    assert len(r_page.json()) <= 2
+    assert int(r_page.headers["X-Total-Count"]) >= len(r_page.json())
+    r_search = client.get("/api/reservations?q=钟点换房客", headers=staff_h)
+    assert r_search.status_code == 200 and any(x["id"] == hr_id for x in r_search.json())
+    r_gpage = client.get("/api/guests?limit=2&offset=0", headers=staff_h)
+    assert r_gpage.status_code == 200 and len(r_gpage.json()) <= 2
+    assert int(r_gpage.headers["X-Total-Count"]) >= len(r_gpage.json())

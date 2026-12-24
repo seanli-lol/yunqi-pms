@@ -80,7 +80,8 @@
 ```bash
 git clone https://github.com/seanli-lol/yunqi-pms.git && cd yunqi-pms
 
-# 生产建议：在仓库根目录建 .env 覆盖密钥（compose 自动读取并注入容器，见下方环境变量表）
+# 首次部署前先准备 .env 并填入密钥与初始密码（缺失时 compose 会拒绝启动）
+cp .env.example .env && vim .env
 docker compose up -d --build      # 起 MySQL + 后端 + 前端(nginx) 三容器
 
 docker compose ps                 # 等全部 healthy
@@ -124,18 +125,20 @@ npm run dev
 
 ## 环境变量
 
-**Docker 部署**（写在仓库根目录 `.env`，compose 插值注入，均有缺省值）：
+**Docker 部署**（写在仓库根目录 `.env`，参考 [.env.example](.env.example)，compose 强制校验核心密钥）：
 
 | 变量 | 缺省 | 说明 |
 |---|---|---|
-| `JWT_SECRET` | dev 演示值 | JWT 签名密钥，**生产必须换**（如 `python -c "import secrets;print(secrets.token_urlsafe(48))"`） |
-| `DATA_SECRET_KEY` | dev 演示值 | 证件号加密密钥，**生产必须覆盖；一旦有数据上盘不可更换**（换钥 = 存量密文全部无法解密） |
-| `ADMIN_PASSWORD` | `123456` | admin 初始密码（仅首次建库生效；存量库改密需改数据） |
-| `DEMO_ACCOUNTS` | `on` | `off` 时演示员工账号建成停用态（生产推荐） |
+| `JWT_SECRET` | **必填** | JWT 签名密钥（≥32 位，如 `python -c "import secrets;print(secrets.token_urlsafe(48))"`） |
+| `DATA_SECRET_KEY` | **必填** | 证件号加密密钥（≥16 位）；**一旦有数据上盘不可更换**（换钥 = 存量密文全部无法解密） |
+| `ADMIN_PASSWORD` | **必填** | admin 初始密码（≥8 位且非 `123456`，仅首次建库生效；存量库改密需改数据） |
+| `APP_ENV` / `STRICT_SECRETS` | `production` / `on` | 生产模式自动关闭 OpenAPI 文档并强制密钥检查 |
+| `DEMO_ACCOUNTS` | `off` | 默认停用演示员工账号；本地演示可显式设为 `on` |
 | `CAPTCHA` | `on` | 登录滑块验证码开关 |
-| `VITE_DEMO_HINT` | `on` | `off` 时登录页不显示演示账号提示（随前端构建固化） |
+| `VITE_DEMO_HINT` | `off` | 默认不预填也不显示登录页演示账号提示（随前端构建固化） |
 | `PMS_PORT` | `8080` | 门户端口 |
-| `MYSQL_ROOT_PASSWORD` / `DB_USER` / `DB_PASSWORD` / `DB_NAME` | `pms123456` / `pms` / `pms123456` / `pms` | 数据库凭据（演示值，生产替换；仅首次建卷生效） |
+| `MYSQL_ROOT_PASSWORD` / `DB_PASSWORD` | **必填** | 数据库密码（仅首次建卷生效） |
+| `DB_USER` / `DB_NAME` | `pms` / `pms` | 数据库用户名与库名（仅首次建卷生效） |
 | `PIP_INDEX_URL` / `NPM_REGISTRY` | 官方源 | 构建期依赖源，国内服务器可换清华源 / npmmirror 加速 |
 
 **本地开发**（`backend/.env`，模板见 `backend/.env.example`）：`CAPTCHA`、`JWT_SECRET`、`DATA_SECRET_KEY`、`DB_ENGINE`（`sqlite` 缺省 / `mysql`）。用 MySQL 时 `DB_HOST` / `DB_PORT` / `DB_USER` / `DB_PASSWORD` / `DB_NAME` 五项必须全部显式配置，缺一启动报错。

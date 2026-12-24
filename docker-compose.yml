@@ -8,17 +8,19 @@
 # 本地开发（后端 uvicorn / 前端 vite 仍在宿主机跑）：
 #   docker compose up -d mysql           # 只起数据库，backend/.env 连 127.0.0.1:3306
 #
-# 生产必须覆盖的变量（写在本文件同目录的 .env 里，compose 自动读取并注入容器/构建）：
-#   JWT_SECRET=<强随机值>                # 有 dev 默认值，生产必须换
-#   DATA_SECRET_KEY=<强随机值>           # 证件号加密密钥：一旦有数据上盘，此后【不可更换】（换钥=密文全废）
-#   ADMIN_PASSWORD=<初始密码>            # seed 的 admin 账号初始密码，缺省 123456（仅首次建库生效）
-#   DEMO_ACCOUNTS=off                    # 缺省 on；off 时演示员工账号建成停用态（生产推荐）
+# 生产必须配置的变量（写在本文件同目录的 .env 里，可先 cp .env.example .env，compose 自动读取并注入容器/构建）：
+#   JWT_SECRET=<强随机值>                # 必填（≥32 字符，不可使用开发默认值）
+#   DATA_SECRET_KEY=<强随机值>           # 必填（≥16 字符）：证件号加密密钥，一旦有数据上盘【不可更换】（换钥=密文全废）
+#   ADMIN_PASSWORD=<初始密码>            # 必填（≥8 位且非 123456）：seed 的 admin 初始密码（仅首次建库生效）
+#   MYSQL_ROOT_PASSWORD=<强随机值>       # 必填：root 初始密码（仅首次建卷生效）
+#   DB_PASSWORD=<强随机值>               # 必填：业务库密码（与 mysql 服务同源；首次建卷后改值需 down -v）
+#   DB_USER/DB_NAME                      # 可选，缺省 pms / pms
+#   APP_ENV                              # 缺省 production（自动开启 STRICT_SECRETS 并关闭 OpenAPI 文档）
+#   DEMO_ACCOUNTS=off                    # 缺省 off（演示员工停用）；本地演示可显式设 on
 #   CAPTCHA=on                           # 缺省 on；本地演示/自动化可临时 off
 #   PMS_PORT=8080                        # 门户端口
-#   MYSQL_ROOT_PASSWORD=<强随机值>       # root 初始密码，缺省演示值（仅首次建卷生效）
-#   DB_USER/DB_PASSWORD/DB_NAME          # 与 mysql 服务的建库账号同源；首次建卷后改值需 down -v
 #   PIP_INDEX_URL / NPM_REGISTRY         # 构建期依赖源（国内服务器可换清华源/npmmirror 加速）
-#   VITE_DEMO_HINT=off                   # 缺省 on；off 时登录页不显示演示账号提示（随前端构建固化）
+#   VITE_DEMO_HINT=off                   # 缺省 off（登录页不预填且不显示演示账号提示，随前端构建固化）
 
 services:
   mysql:
@@ -26,10 +28,10 @@ services:
     container_name: pms-mysql
     restart: unless-stopped
     environment:
-      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-pms123456}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?请在 .env 中设置 MYSQL_ROOT_PASSWORD}
       MYSQL_DATABASE: ${DB_NAME:-pms}
       MYSQL_USER: ${DB_USER:-pms}
-      MYSQL_PASSWORD: ${DB_PASSWORD:-pms123456}
+      MYSQL_PASSWORD: ${DB_PASSWORD:?请在 .env 中设置 DB_PASSWORD}
       TZ: Asia/Shanghai
     ports:
       - "127.0.0.1:3306:3306"          # 只绑本机回环：本地开发连得上，服务器上不暴露公网
@@ -62,14 +64,14 @@ services:
       DB_HOST: mysql                   # compose 网络里的数据库服务名
       DB_PORT: 3306
       DB_USER: ${DB_USER:-pms}
-      DB_PASSWORD: ${DB_PASSWORD:-pms123456}
+      DB_PASSWORD: ${DB_PASSWORD:?请在 .env 中设置 DB_PASSWORD}
       DB_NAME: ${DB_NAME:-pms}
-      APP_ENV: ${APP_ENV:-development}
-      STRICT_SECRETS: ${STRICT_SECRETS:-off}
-      JWT_SECRET: ${JWT_SECRET:-pms-dev-secret-2026-do-not-use-in-prod}
-      DATA_SECRET_KEY: ${DATA_SECRET_KEY:-pms-dev-data-key-2026}
-      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-123456}
-      DEMO_ACCOUNTS: ${DEMO_ACCOUNTS:-on}
+      APP_ENV: ${APP_ENV:-production}
+      STRICT_SECRETS: ${STRICT_SECRETS:-on}
+      JWT_SECRET: ${JWT_SECRET:?请在 .env 中设置强随机 JWT_SECRET（至少 32 位）}
+      DATA_SECRET_KEY: ${DATA_SECRET_KEY:?请在 .env 中设置强随机 DATA_SECRET_KEY（至少 16 位）}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?请在 .env 中设置 ADMIN_PASSWORD（至少 8 位且非 123456）}
+      DEMO_ACCOUNTS: ${DEMO_ACCOUNTS:-off}
       CAPTCHA: ${CAPTCHA:-on}
       TZ: Asia/Shanghai                # 后端 datetime.now() 的「今天」按本地时区，容器缺省 UTC 会错位
     logging:
@@ -95,7 +97,7 @@ services:
       context: ./frontend
       args:
         NPM_REGISTRY: ${NPM_REGISTRY:-https://registry.npmjs.org}
-        VITE_DEMO_HINT: ${VITE_DEMO_HINT:-on}
+        VITE_DEMO_HINT: ${VITE_DEMO_HINT:-off}
     container_name: pms-frontend
     restart: unless-stopped
     ports:

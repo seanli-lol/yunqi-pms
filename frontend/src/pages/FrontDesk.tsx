@@ -46,7 +46,9 @@ export default function FrontDesk() {
 
   const arrList = (arrivals.data ?? []).filter(r => r.status === 'pending' || r.status === 'confirmed')
   const inList = inhouse.data ?? []
-  const depList = inList.filter(r => r.check_out === today)
+  const depList = inList
+    .filter(r => r.check_out <= today)
+    .sort((a, b) => a.check_out.localeCompare(b.check_out) || a.id - b.id)
 
   return (
     <>
@@ -126,13 +128,18 @@ export default function FrontDesk() {
                   <div className="list-row" key={r.id}>
                     <span className="avatar sm">{r.guest_name.charAt(0)}</span>
                     <span className="list-main">
-                      <span className="list-title">{r.guest_name}</span>
+                      <span className="list-title">
+                        {r.guest_name}
+                        {r.check_out < today && <Badge color="orange">逾期未退</Badge>}
+                      </span>
                       <span className="list-sub">{r.room_number ?? ''} · {md(r.check_in)} – {md(r.check_out)} · {r.nights} 晚</span>
                     </span>
                     <span className="list-side">
                       {r.balance_due > 0
                         ? <span className="badge badge-red">未结清 {fmtMoney(r.balance_due)}</span>
-                        : <span className="badge badge-gray">已结清</span>}
+                        : (r.refund_due ?? 0) > 0
+                          ? <span className="badge badge-purple">应退 {fmtMoney(r.refund_due ?? 0)}</span>
+                          : <span className="badge badge-gray">已结清</span>}
                       <button className="btn btn-primary btn-sm" onClick={() => setCheckoutRes(r)}>退房结算</button>
                     </span>
                   </div>
@@ -196,10 +203,17 @@ function CheckOutDialog({ res, busy, onClose, onConfirm }: {
             disabled={!data || busy || (due > 0 && !method)}
             onClick={() => {
               const pays = due > 0 ? [{ method, amount: due }] : []
-              onConfirm({ force: false, payments: pays }, due > 0 ? `已收款 ${fmtMoney(due)}，退房完成` : '退房完成，房态转空脏')
+              onConfirm(
+                { force: due < 0, payments: pays },
+                due > 0
+                  ? `已收款 ${fmtMoney(due)}，退房完成`
+                  : due < 0
+                    ? `已退房（存在多收应退 ${fmtMoney(-due)}，请及时退款）`
+                    : '退房完成，房态转空脏',
+              )
             }}
           >
-            {due > 0 ? `确认收款 ${fmtMoney(due)}` : '确认退房'}
+            {due > 0 ? `确认收款 ${fmtMoney(due)}` : due < 0 ? `忽略应退强制退房` : '确认退房'}
           </button>
         </>
       }
@@ -215,8 +229,16 @@ function CheckOutDialog({ res, busy, onClose, onConfirm }: {
           <div className="folio-total">
             <div className="row"><span style={{ color: 'var(--text-secondary)' }}>消费合计</span><b style={{ fontVariantNumeric: 'tabular-nums' }}>{fmtMoney(data.total_charge)}</b></div>
             <div className="row"><span style={{ color: 'var(--text-secondary)' }}>已收（含押金）</span><b style={{ fontVariantNumeric: 'tabular-nums' }}>− {fmtMoney(data.total_paid)}</b></div>
-            <div className="row"><span>待收尾款</span><span className="due">{fmtMoney(Math.max(0, data.balance_due))}</span></div>
+            <div className="row">
+              <span>{due < 0 ? '多收应退' : '待收尾款'}</span>
+              <span className="due">{fmtMoney(Math.abs(due))}</span>
+            </div>
           </div>
+          {due < 0 && (
+            <div className="danger-note">
+              该订单已多收 <b>{fmtMoney(-due)}</b>，建议先到房态盘「编辑 / 更正实收」冲减后再退房；如先强制退房，该笔将计入待退款统计。
+            </div>
+          )}
           {due > 0 && (
             <Field label="收款方式">
               <select className="select" value={method} onChange={e => setMethod(e.target.value)}>

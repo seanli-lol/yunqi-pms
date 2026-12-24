@@ -63,6 +63,10 @@ export default function Billing() {
     .filter(r => r.balance_due > 0)
     .sort((a, b) => b.balance_due - a.balance_due || (a.room_number ?? '').localeCompare(b.room_number ?? ''))
   const unpaidAmount = round2(unpaid.reduce((s, r) => s + r.balance_due, 0))
+  const overpaid = rows
+    .filter(r => (r.refund_due ?? 0) > 0)
+    .sort((a, b) => (b.refund_due ?? 0) - (a.refund_due ?? 0) || (a.room_number ?? '').localeCompare(b.room_number ?? ''))
+  const overpaidAmount = round2(overpaid.reduce((s, r) => s + (r.refund_due ?? 0), 0))
   const inhouse = rows
     .filter(r => r.status === 'checked_in')
     .sort((a, b) => b.balance_due - a.balance_due || (a.room_number ?? '').localeCompare(b.room_number ?? ''))
@@ -77,7 +81,7 @@ export default function Billing() {
     <>
       <PageHead
         title="账务"
-        desc={`未结清 ${unpaid.length} 笔 · 应收 ${fmtMoney(unpaidAmount)}`}
+        desc={`未结清 ${unpaid.length} 笔 · 应收 ${fmtMoney(unpaidAmount)}${overpaid.length > 0 ? ` · 待退款 ${overpaid.length} 笔（${fmtMoney(overpaidAmount)}）` : ''}`}
       />
 
       <div className="stats stats-2">
@@ -99,7 +103,10 @@ export default function Billing() {
             <span className="stat-more">查看明细 <ChevronRight size={14} aria-hidden="true" /></span>
           </div>
           <div className="stat-value" style={{ color: unpaid.length ? 'var(--danger-deep)' : undefined }}>{unpaid.length}<span className="unit">笔</span></div>
-          <div className="stat-sub">应收 <b className="down">{fmtMoney(unpaidAmount)}</b></div>
+          <div className="stat-sub">
+            应收 <b className="down">{fmtMoney(unpaidAmount)}</b>
+            {overpaid.length > 0 && <> · 待退款 <b style={{ color: 'var(--purple-deep, var(--accent))' }}>{overpaid.length} 笔 {fmtMoney(overpaidAmount)}</b></>}
+          </div>
         </button>
       </div>
 
@@ -125,10 +132,18 @@ export default function Billing() {
                   <td data-label="状态">
                     {r.status === 'checked_in'
                       ? <Badge color="blue">在住中</Badge>
-                      : r.balance_due > 0 ? <Badge color="red">未结清</Badge> : <Badge color="green">已结清</Badge>}
+                      : r.balance_due > 0
+                        ? <Badge color="red">未结清</Badge>
+                        : (r.refund_due ?? 0) > 0
+                          ? <Badge color="purple">待退款</Badge>
+                          : <Badge color="green">已结清</Badge>}
                   </td>
                   <td className="num" data-label="未结">
-                    {r.balance_due > 0 ? <b style={{ color: 'var(--danger-deep)' }}>{fmtMoney(r.balance_due)}</b> : fmtMoney(0)}
+                    {r.balance_due > 0
+                      ? <b style={{ color: 'var(--danger-deep)' }}>{fmtMoney(r.balance_due)}</b>
+                      : (r.refund_due ?? 0) > 0
+                        ? <b style={{ color: 'var(--purple-deep, var(--accent))' }}>应退 {fmtMoney(r.refund_due ?? 0)}</b>
+                        : fmtMoney(0)}
                   </td>
                   <td className="no-label">
                     <button className="btn btn-primary btn-sm" onClick={() => setDetail(r)}>查看明细</button>
@@ -251,12 +266,12 @@ export default function Billing() {
               <span style={{ color: 'var(--text-secondary)' }}>已收（含押金）</span>
               <b style={{ fontVariantNumeric: 'tabular-nums' }}>− {fmtMoney(folio.data.total_paid)}</b>
             </div>
-            <div className="flex-between mt-16" style={{ background: folio.data.balance_due > 0 ? 'var(--danger-tint)' : 'var(--success-tint)', borderRadius: 12, padding: '14px 16px', fontSize: 15 }}>
-              <span style={{ color: folio.data.balance_due > 0 ? 'var(--danger-deep)' : 'var(--success-deep)' }}>
-                {folio.data.balance_due > 0 ? '应收尾款' : '已结清'}
+            <div className="flex-between mt-16" style={{ background: folio.data.balance_due > 0 ? 'var(--danger-tint)' : folio.data.balance_due < 0 ? 'var(--warning-tint)' : 'var(--success-tint)', borderRadius: 12, padding: '14px 16px', fontSize: 15 }}>
+              <span style={{ color: folio.data.balance_due > 0 ? 'var(--danger-deep)' : folio.data.balance_due < 0 ? 'var(--warning-deep)' : 'var(--success-deep)' }}>
+                {folio.data.balance_due > 0 ? '应收尾款' : folio.data.balance_due < 0 ? '多收应退' : '已结清'}
               </span>
-              <b style={{ color: folio.data.balance_due > 0 ? 'var(--danger-deep)' : 'var(--success-deep)', fontVariantNumeric: 'tabular-nums', fontSize: 18 }}>
-                {folio.data.balance_due > 0 ? fmtMoney(folio.data.balance_due) : '✓'}
+              <b style={{ color: folio.data.balance_due > 0 ? 'var(--danger-deep)' : folio.data.balance_due < 0 ? 'var(--warning-deep)' : 'var(--success-deep)', fontVariantNumeric: 'tabular-nums', fontSize: 18 }}>
+                {folio.data.balance_due > 0 ? fmtMoney(folio.data.balance_due) : folio.data.balance_due < 0 ? fmtMoney(-folio.data.balance_due) : '✓'}
               </b>
             </div>
 

@@ -1,7 +1,27 @@
-import { useEffect } from 'react'
+import { useEffect, useRef } from 'react'
 import { createPortal } from 'react-dom'
 import { X } from 'lucide-react'
 import { useBackHandler } from './platform'
+
+/* 叠层 BottomSheet 的 Esc LIFO 栈：按 Esc 只关最顶层，不一次关闭两层 */
+const escStack: { id: number; onClose: () => void }[] = []
+let nextEscId = 1
+let escListening = false
+function onGlobalEsc(e: KeyboardEvent) {
+  if (e.key !== 'Escape' || !escStack.length) return
+  e.stopPropagation()
+  escStack[escStack.length - 1].onClose()
+}
+function ensureEscListener() {
+  if (escListening) return
+  document.addEventListener('keydown', onGlobalEsc)
+  escListening = true
+}
+function maybeRemoveEscListener() {
+  if (!escListening || escStack.length > 0) return
+  document.removeEventListener('keydown', onGlobalEsc)
+  escListening = false
+}
 
 export interface BottomSheetProps {
   open: boolean
@@ -33,17 +53,20 @@ export function BottomSheet({
 }: BottomSheetProps) {
   useBackHandler(open, onClose)
 
+  const onCloseRef = useRef(onClose)
+  onCloseRef.current = onClose
+
   useEffect(() => {
     if (!open) return
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.stopPropagation()
-        onClose()
-      }
+    const id = nextEscId++
+    escStack.push({ id, onClose: () => onCloseRef.current() })
+    ensureEscListener()
+    return () => {
+      const idx = escStack.findIndex(x => x.id === id)
+      if (idx >= 0) escStack.splice(idx, 1)
+      maybeRemoveEscListener()
     }
-    document.addEventListener('keydown', onKey)
-    return () => document.removeEventListener('keydown', onKey)
-  }, [open, onClose])
+  }, [open])
 
   if (!open) return null
 

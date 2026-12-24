@@ -294,9 +294,16 @@ def dashboard(hotel_id: int | None = None,
     arrivals = db.query(Reservation).filter(
         Reservation.hotel_id == hid, Reservation.check_in == today,
         Reservation.status.in_(["pending", "confirmed"])).all()
-    departures = db.query(Reservation).filter(
-        Reservation.hotel_id == hid, Reservation.check_out == today,
-        Reservation.status == "checked_in").all()
+    departures = (
+        db.query(Reservation)
+        .filter(
+            Reservation.hotel_id == hid,
+            Reservation.check_out <= today,
+            Reservation.status == "checked_in",
+        )
+        .order_by(Reservation.check_out.asc(), Reservation.id.asc())
+        .all()
+    )
     pending_count = db.query(Reservation).filter(
         Reservation.hotel_id == hid, Reservation.status == "pending").count()
 
@@ -330,13 +337,17 @@ def dashboard(hotel_id: int | None = None,
         .all()
     )
     unpaid: list[tuple[Reservation, float]] = []
+    refunds: list[tuple[Reservation, float]] = []
     bal_map: dict[int, float] = {}
     for r, raw_bal in bal_rows:
         b = money(raw_bal or 0)
         bal_map[r.id] = b
         if b > 0:
             unpaid.append((r, b))
+        elif b < 0:
+            refunds.append((r, money(-b)))
     unpaid_amount = money(sum(b for _, b in unpaid))
+    refund_amount = money(sum(amt for _, amt in refunds))
 
     # 抵店列表（前 4 条）与离店列表（前 3 条）与未结清（前 3 条）：仅按需查关联 Guest 与余额
     display_res = arrivals[:4] + departures[:3] + [r for r, _ in unpaid[:3]]
@@ -375,6 +386,7 @@ def dashboard(hotel_id: int | None = None,
             "status": r.status,
             "channel_name": ch.name if ch else "",
             "balance_due": max(0.0, bal_map.get(r.id, 0.0)),
+            "refund_due": max(0.0, money(-bal_map.get(r.id, 0.0))),
         }
 
     arrival_items = [res_brief(r) for r in arrivals[:4]]
@@ -386,6 +398,7 @@ def dashboard(hotel_id: int | None = None,
         "arrivals": len(arrivals), "arrivals_ready": len(arrivals),
         "departures": len(departures),
         "unpaid_count": len(unpaid), "unpaid_amount": unpaid_amount,
+        "refund_count": len(refunds), "refund_amount": refund_amount,
         "pending_confirm": pending_count,
         "maintenance_count": maintenance,
         "revenue_today": revenue_today,
