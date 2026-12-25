@@ -130,6 +130,16 @@ export class ApiError extends Error {
   }
 }
 
+// CapacitorHttp 启用时 GET 走 WebView 拦截器（带 Chrome WebView UA），而 POST/PATCH/DELETE 走原生
+// HttpURLConnection（默认 Dalvik UA），会导致后端基于 IP+UA 的验证码指纹校验在 GET 出题与 POST 校验间恒不匹配。
+// 仅在原生容器下通过 Capacitor 约定的 x-cap-user-agent 统一透传浏览器 UA（原生层会转为 User-Agent 并剥离此临时头）。
+function withNativeHeaders(headers: Record<string, string> = {}): Record<string, string> {
+  if (isNativeApp() && typeof navigator !== 'undefined' && navigator.userAgent) {
+    headers['x-cap-user-agent'] = navigator.userAgent
+  }
+  return headers
+}
+
 // 静默续期单飞：并发请求共享同一个 refresh，避免轮换令牌被并发消费
 let refreshing: Promise<'ok' | 'unauthorized' | 'network'> | null = null
 let redirectingToLogin = false
@@ -143,7 +153,7 @@ async function refreshSession(failedToken?: string | null): Promise<'ok' | 'unau
     try {
       const res = await fetch(apiUrl('/api/auth/refresh'), {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: withNativeHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ refresh_token: refreshToken }),
       })
       if (!res.ok) {
@@ -185,7 +195,7 @@ async function requestRaw<T = any>(method: string, path: string, body?: any, opt
 
   const send = async () => {
     const usedToken = token
-    const headers: Record<string, string> = {}
+    const headers = withNativeHeaders()
     if (usedToken) headers.Authorization = `Bearer ${usedToken}`
     let url = path
     let payload: string | undefined

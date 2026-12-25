@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ArrowRight, Check, Loader2, RefreshCw, ShieldCheck, X } from 'lucide-react'
 import { api } from './api'
+import { hideNativeKeyboard, useBackHandler } from './mobile/platform'
 
 /** 服务端下发的 PNG 拼图题目（坐标均为逻辑像素，前端按渲染宽度比例换算） */
 interface CaptchaQuestion {
@@ -109,9 +110,10 @@ export function CaptchaModal({ open, onClose, onVerified }: Props) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  // 打开浮层时加载新题；关闭时清理定时器与状态
+  // 打开浮层时收起软键盘并加载新题；关闭时清理定时器与状态
   useEffect(() => {
     if (open) {
+      hideNativeKeyboard()
       load()
     } else {
       reqIdRef.current += 1
@@ -121,6 +123,9 @@ export function CaptchaModal({ open, onClose, onVerified }: Props) {
     }
     return clearTimers
   }, [open, load])
+
+  // Android 返回键关闭验证码弹窗（校验中 / 已通过时锁定）
+  useBackHandler(open && !checking && !verified, onClose)
 
   // Esc 关闭浮层（校验中 / 已通过时锁定避免误关）
   useEffect(() => {

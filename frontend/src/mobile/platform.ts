@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Capacitor } from '@capacitor/core'
 import { App as CapApp } from '@capacitor/app'
 import { Haptics, ImpactStyle } from '@capacitor/haptics'
+import { Keyboard } from '@capacitor/keyboard'
 import { StatusBar, Style } from '@capacitor/status-bar'
 
 const MOBILE_MQ = '(max-width: 767px)'
@@ -42,6 +43,16 @@ export function syncNativeStatusBar(resolved: 'light' | 'dark') {
 export function hapticLight() {
   if (!isNativeApp()) return
   void Haptics.impact({ style: ImpactStyle.Light }).catch(() => {})
+}
+
+/** 主动收起软键盘（打开验证码/全屏弹层前调用，避免视口被输入法压矮裁切弹窗） */
+export function hideNativeKeyboard() {
+  if (typeof document !== 'undefined') {
+    const active = document.activeElement
+    if (active instanceof HTMLElement) active.blur()
+  }
+  if (!isNativeApp()) return
+  void Keyboard.hide().catch(() => {})
 }
 
 /* ==================== Android 硬件/手势返回键 LIFO 栈 ==================== */
