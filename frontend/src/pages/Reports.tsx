@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import {
-  CartesianGrid, Bar, BarChart, Line, LineChart,
+  CartesianGrid, Line, LineChart,
   ResponsiveContainer, Tooltip, XAxis, YAxis,
 } from 'recharts'
 import { api, fmtMoney, todayIso } from '../api'
@@ -156,48 +156,89 @@ export default function Reports() {
       <div className="card mt-24">
         <div className="card-head">
           <div>
-            <div className="card-title">入住率趋势</div>
-            <div className="section-sub">每日入住率（%）</div>
+            <div className="card-title">入住率与营收趋势</div>
+            <div className="section-sub">每日入住率（%）· 每日营收（元）</div>
+          </div>
+          <div style={{ display: 'flex', gap: 14, alignItems: 'center', fontSize: 12.5, color: 'var(--text-secondary)', flexWrap: 'wrap' }}>
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+              <i style={{ width: 14, height: 3, borderRadius: 2, background: 'var(--accent)', display: 'inline-block' }} />
+              入住率
+            </span>
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+              <i style={{ width: 14, height: 3, borderRadius: 2, background: 'var(--success)', display: 'inline-block' }} />
+              总营收
+            </span>
           </div>
         </div>
-        <div className="card-body" style={{ height: 280 }}>
+        <div className="card-body" style={{ height: 300 }}>
           <ResponsiveContainer width="100%" height="100%">
-            <LineChart data={chartData} margin={{ top: 8, right: 12, bottom: 0, left: -12 }}>
+            <LineChart data={chartData} margin={{ top: 8, right: 8, bottom: 0, left: -4 }}>
               <CartesianGrid strokeDasharray="4 5" stroke="var(--hairline-soft)" />
               <XAxis dataKey="label" tick={AXIS_TICK} interval="preserveStartEnd" />
-              <YAxis tick={AXIS_TICK} domain={[0, (dataMax: number) => Math.max(100, Math.ceil(dataMax / 10) * 10)]} />
+              <YAxis
+                yAxisId="occ"
+                tick={AXIS_TICK}
+                tickFormatter={(v: number) => `${v}%`}
+                domain={[0, (dataMax: number) => Math.max(100, Math.ceil(dataMax / 10) * 10)]}
+              />
+              <YAxis
+                yAxisId="rev"
+                orientation="right"
+                tick={AXIS_TICK}
+                tickFormatter={(v: number) => `¥${v}`}
+                domain={[0, 'auto']}
+              />
               <Tooltip
-                formatter={(v: any) => [`${v}%`, '入住率']}
-                contentStyle={TOOLTIP_STYLE} labelStyle={TOOLTIP_LABEL} itemStyle={TOOLTIP_ITEM}
+                content={({ active, payload, label }) => {
+                  if (!active || !payload?.length) return null
+                  const row = payload[0]?.payload
+                  if (!row) return null
+                  return (
+                    <div style={TOOLTIP_STYLE}>
+                      <div style={TOOLTIP_LABEL}>{label}</div>
+                      <div style={{ ...TOOLTIP_ITEM, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16 }}>
+                        <span style={{ color: 'var(--text-secondary)' }}>
+                          <i style={{ display: 'inline-block', width: 7, height: 7, borderRadius: '50%', background: 'var(--accent)', marginRight: 6, verticalAlign: 'middle' }} />
+                          入住率
+                        </span>
+                        <b>{row.occupancy}%</b>
+                      </div>
+                      <div style={{ ...TOOLTIP_ITEM, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16, marginTop: 3 }}>
+                        <span style={{ color: 'var(--text-secondary)' }}>
+                          <i style={{ display: 'inline-block', width: 7, height: 7, borderRadius: '50%', background: 'var(--success)', marginRight: 6, verticalAlign: 'middle' }} />
+                          总营收
+                        </span>
+                        <b>{fmtMoney(Number(row.revenue))}</b>
+                      </div>
+                      <div style={{ fontSize: 11.5, color: 'var(--text-tertiary)', marginTop: 4, paddingTop: 4, borderTop: '1px solid var(--hairline-soft)' }}>
+                        房费 {fmtMoney(Number(row.revenue_room))} · 其他 {fmtMoney(Number(row.revenue_other))}
+                      </div>
+                    </div>
+                  )
+                }}
               />
               {/* 1/3 天视图数据点少，单点不画线——必须显式画点，否则图形空白 */}
-              <Line type="monotone" dataKey="occupancy" name="入住率" stroke="var(--accent)" strokeWidth={2.5} dot={chartData.length <= 3 ? { r: 3 } : false} />
-            </LineChart>
-          </ResponsiveContainer>
-        </div>
-      </div>
-
-      <div className="card mt-16">
-        <div className="card-head">
-          <div>
-            <div className="card-title">营收趋势</div>
-            <div className="section-sub">每日营收（房费 / 其他收入）</div>
-          </div>
-        </div>
-        <div className="card-body" style={{ height: 280 }}>
-          <ResponsiveContainer width="100%" height="100%">
-            <BarChart data={chartData} margin={{ top: 8, right: 12, bottom: 0, left: -12 }}>
-              <CartesianGrid strokeDasharray="4 5" stroke="var(--hairline-soft)" vertical={false} />
-              <XAxis dataKey="label" tick={AXIS_TICK} interval="preserveStartEnd" />
-              <YAxis tick={AXIS_TICK} />
-              <Tooltip
-                formatter={(v: any, k: any) => [fmtMoney(Number(v)), k === 'revenue_room' ? '房费收入' : '其他收入']}
-                contentStyle={TOOLTIP_STYLE} labelStyle={TOOLTIP_LABEL} itemStyle={TOOLTIP_ITEM}
+              <Line
+                yAxisId="occ"
+                type="monotone"
+                dataKey="occupancy"
+                name="入住率"
+                stroke="var(--accent)"
+                strokeWidth={2.5}
+                dot={chartData.length <= 3 ? { r: 3.5 } : false}
+                activeDot={{ r: 5 }}
               />
-              {/* maxBarSize 防单点视图（今天）柱宽撑满整个分类带宽 */}
-              <Bar dataKey="revenue_room" stackId="a" fill="var(--accent)" maxBarSize={48} radius={[4, 4, 0, 0]} />
-              <Bar dataKey="revenue_other" stackId="a" fill="var(--accent)" opacity={0.35} maxBarSize={48} radius={[4, 4, 0, 0]} />
-            </BarChart>
+              <Line
+                yAxisId="rev"
+                type="monotone"
+                dataKey="revenue"
+                name="总营收"
+                stroke="var(--success)"
+                strokeWidth={2.5}
+                dot={chartData.length <= 3 ? { r: 3.5 } : false}
+                activeDot={{ r: 5 }}
+              />
+            </LineChart>
           </ResponsiveContainer>
         </div>
       </div>

@@ -1815,7 +1815,12 @@ function DesktopRooms() {
             {chain.roomNo} · 连住 {chain.parts.length} 笔（{md(chain.parts[0].check_in)}–{md(chain.parts[chain.parts.length - 1].check_out)}）
           </div>
           <div className="agg-list">
-            {chain.parts.map((d, i) => (
+            {chain.parts.map((d, i) => {
+              const showDue = (d.status === 'checked_in' || d.status === 'checked_out') && d.balance_due > 0
+              const overAmt = round2(d.paid_total - d.items_total)
+              const showOver = !showDue && overAmt > 0
+              const showSettled = (d.status === 'checked_in' || d.status === 'checked_out') && !showDue && !showOver
+              return (
               <div key={d.id} className="agg-item">
                 <button type="button" className="agg-row"
                   onClick={() => { closeChain(); setDetailRes({ id: d.id } as Reservation) }}>
@@ -1824,11 +1829,15 @@ function DesktopRooms() {
                   <span className={`badge ${RES_STATUS_BADGE[d.status]?.color ? `badge-${RES_STATUS_BADGE[d.status].color}` : 'badge-gray'}`}>
                     {RES_STATUS_BADGE[d.status]?.label ?? d.status}
                   </span>
+                  {showDue && <span className="badge badge-red">欠 {fmtMoney(d.balance_due)}</span>}
+                  {showOver && <span className="badge badge-purple">超 {fmtMoney(overAmt)}</span>}
+                  {showSettled && <span className="badge badge-green">已结清</span>}
                   <b>{fmtMoney(d.items_total)}</b>
                   <span className="agg-caret"><ChevronRight size={14} strokeWidth={2.2} /></span>
                 </button>
               </div>
-            ))}
+              )
+            })}
           </div>
           <div className="chain-foot">
             <span className="m">

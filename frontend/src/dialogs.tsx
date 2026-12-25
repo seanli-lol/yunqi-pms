@@ -429,6 +429,10 @@ export function AddPaymentDialog({ res, onClose, onSubmit, busy }: {
   }, [pms.data, method])
   const n = round2(Number(amount) || 0)
   const isPrepay = !!res && (res.status === 'pending' || res.status === 'confirmed')
+  const alreadySettled = !!res && !isPrepay && res.balance_due <= 0
+  const overAfter = res && !isPrepay && n > 0
+    ? round2((res.refund_due ?? 0) + Math.max(0, n - res.balance_due))
+    : 0
   return (
     <Dialog
       open
@@ -451,9 +455,24 @@ export function AddPaymentDialog({ res, onClose, onSubmit, busy }: {
       {res && (
         <>
           <div className="info-row"><span>房费合计</span><span>{fmtMoney(res.room_charge_total ?? 0)}</span></div>
-          <div className="info-row" style={{ marginBottom: 12 }}><span>已收款</span><span>{fmtMoney(res.paid_total ?? 0)}</span></div>
+          <div className="info-row"><span>已收款</span><span>{fmtMoney(res.paid_total ?? 0)}</span></div>
+          <div className="info-row" style={{ marginBottom: 12 }}>
+            <span>当前未结</span>
+            <span style={{ color: res.balance_due > 0 ? 'var(--danger)' : 'var(--success-deep)', fontWeight: 600 }}>
+              {res.balance_due > 0 ? fmtMoney(res.balance_due) : '已结清'}
+            </span>
+          </div>
         </>
       )}
+      {overAfter > 0 ? (
+        <div className="danger-note" style={{ marginBottom: 12 }}>
+          收款后将超出应收总额 <b>{fmtMoney(overAfter)}</b>（记为多收待退）。若为押金请在备注注明；若在连住单中点错日期请先核对。
+        </div>
+      ) : alreadySettled ? (
+        <div className="danger-note" style={{ marginBottom: 12 }}>
+          本单当前已结清{(res?.refund_due ?? 0) > 0 ? `（已多收 ${fmtMoney(res?.refund_due ?? 0)}）` : ''}，继续收款将产生「多收待退」，请确认是否为目标订单。
+        </div>
+      ) : null}
       <Field label="收款金额（元）" required hint={isPrepay
         ? '预订阶段可提前收款（押金 / 订金 / 预付全款）；建议在备注注明款项性质。'
         : '订单可随时补收；取消预订才会清除已收款。'}>

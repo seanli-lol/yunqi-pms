@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="云栖 PMS">
+  <defs>
+    <linearGradient id="yunqi-bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0071e3" />
+      <stop offset="100%" stop-color="#0b3b75" />
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="16" fill="url(#yunqi-bg)" />
+  <!-- 几何化「云」字标：无字体依赖，16px 标签页下依旧清晰 -->
+  <path
+    d="M19 19.5h26M14 31h36M28.5 31L18.5 47.5h24.5M38.5 39.5l7.5 8.5"
+    fill="none"
+    stroke="#ffffff"
+    stroke-width="5.2"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+</svg>
