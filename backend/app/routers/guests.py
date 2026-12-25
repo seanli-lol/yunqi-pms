@@ -1,12 +1,13 @@
 """客户档案"""
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from sqlalchemy import func as sa_func, or_
 from sqlalchemy.orm import Session
 
 from app.db import get_db
 from app.deps import can_access_hotel, get_current_user, log_op, money, require_roles, resolve_hotel_id
 from app.models import Guest, Reservation, Room, User
 from app.schemas import GuestBody, GuestDetail, GuestOut, GuestUpdateBody
-from app.security import decrypt_field, encrypt_field, mask_id_number
+from app.security import decrypt_field, encrypt_field, hash_id_last4, hash_id_number, mask_id_number
 
 router = APIRouter(prefix="/api/guests", tags=["guests"])
 _FRONT_ROLES = ("platform_admin", "admin", "receptionist")
@@ -33,8 +34,7 @@ def _dup_check(db: Session, hotel_id: int, *, phone: str | None = None,
                id_number: str | None = None, exclude_id: int | None = None) -> None:
     """同店内手机号/证件号查重：非空才查，撞已有档案直接 400（文案对齐 reservations.registration）。
 
-    手机号明文存储走 SQL 等值；证件号密文存储（随机 nonce 不可 SQL 等值）取本店档案
-    解密后内存比对——与列表 q 过滤同款口径，演示级数据量可接受。
+    手机号走 (hotel_id, phone) 索引；证件号走 (hotel_id, id_number_hash) HMAC 盲索引，O(log N) 无需全表解密。
     """
     if phone:
         q = db.query(Guest).filter(Guest.hotel_id == hotel_id, Guest.phone == phone)
@@ -44,12 +44,13 @@ def _dup_check(db: Session, hotel_id: int, *, phone: str | None = None,
         if dup:
             raise HTTPException(400, f"手机号已属于客户档案「{dup.name}」，请核对后再改")
     if id_number:
-        q = db.query(Guest).filter(Guest.hotel_id == hotel_id)
+        h = hash_id_number(id_number)
+        q = db.query(Guest).filter(Guest.hotel_id == hotel_id, Guest.id_number_hash == h)
         if exclude_id:
             q = q.filter(Guest.id != exclude_id)
-        for g in q:
-            if decrypt_field(g.id_number) == id_number:
-                raise HTTPException(400, f"证件号已属于客户档案「{g.name}」，请核对后再改")
+        dup = q.first()
+        if dup:
+            raise HTTPException(400, f"证件号已属于客户档案「{dup.name}」，请核对后再改")
 
 
 @router.get("")
@@ -57,7 +58,7 @@ def list_guests(
     response: Response,
     q: str | None = None,
     vip: str | None = None,
-    limit: int | None = Query(None, ge=1, le=500),
+    limit: int = Query(50, ge=1, le=500),
     offset: int = Query(0, ge=0),
     hotel_id: int | None = None,
     user: User = Depends(get_current_user),
@@ -65,61 +66,90 @@ def list_guests(
 ):
     require_roles(user, _FRONT_ROLES, "无权限查看客户档案")
     hid = resolve_hotel_id(db, user, hotel_id)
-    gq = db.query(Guest).filter(Guest.hotel_id == hid)
+    base_q = db.query(Guest).filter(Guest.hotel_id == hid)
     if vip:
-        gq = gq.filter(Guest.vip_level == vip)
-    guests = gq.order_by(Guest.id).all()
-    guest_ids = [g.id for g in guests]
-    res_list = (
-        db.query(Reservation)
+        base_q = base_q.filter(Guest.vip_level == vip)
+    if q and q.strip():
+        kw_raw = q.strip()
+        escaped = kw_raw.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        kw = f"%{escaped}%"
+        conds = [
+            Guest.name.ilike(kw, escape="\\"),
+            Guest.phone.ilike(kw, escape="\\"),
+            Guest.id_number_hash == hash_id_number(kw_raw),
+        ]
+        if len(kw_raw) == 4:
+            conds.append(Guest.id_number_last4_hash == hash_id_last4(kw_raw))
+        base_q = base_q.filter(or_(*conds))
+
+    total = base_q.count()
+    response.headers["X-Total-Count"] = str(total)
+    if total == 0:
+        return []
+
+    # 仅按入住次数降序、ID 升序在 SQL 层完成排序与分页，绝不把全店客户/历史订单拉入内存
+    stay_sq = (
+        db.query(
+            Reservation.guest_id.label("gid"),
+            sa_func.count(Reservation.id).label("stay_cnt"),
+        )
         .filter(
             Reservation.hotel_id == hid,
-            Reservation.guest_id.in_(guest_ids),
+            Reservation.status.in_(["checked_in", "checked_out"]),
+        )
+        .group_by(Reservation.guest_id)
+        .subquery()
+    )
+    page_q = (
+        base_q.outerjoin(stay_sq, Guest.id == stay_sq.c.gid)
+        .order_by(sa_func.coalesce(stay_sq.c.stay_cnt, 0).desc(), Guest.id.asc())
+    )
+    if offset:
+        page_q = page_q.offset(offset)
+    page = page_q.limit(limit).all()
+    if not page:
+        return []
+
+    # 仅针对当前页的 ≤limit 位客人批量查入住记录（标量列投影），并只解密当前页证件号
+    page_ids = [g.id for g in page]
+    res_rows = (
+        db.query(
+            Reservation.guest_id,
+            Reservation.stay_type,
+            Reservation.hours,
+            Reservation.check_in,
+            Reservation.check_out,
+            Reservation.rate,
+        )
+        .filter(
+            Reservation.hotel_id == hid,
+            Reservation.guest_id.in_(page_ids),
             Reservation.status.in_(["checked_in", "checked_out"]),
         )
         .all()
-        if guest_ids
-        else []
     )
-    by_guest: dict[int, list[Reservation]] = {}
-    for r in res_list:
-        by_guest.setdefault(r.guest_id, []).append(r)
+    stats: dict[int, list] = {}  # guest_id -> [count, spend_sum, max_check_in]
+    for gid, stay_type, hours, cin, cout, rate in res_rows:
+        units = hours if stay_type == "hourly" else (cout - cin).days
+        amt = money(units * rate)
+        st = stats.get(gid)
+        if st is None:
+            stats[gid] = [1, amt, cin]
+        else:
+            st[0] += 1
+            st[1] += amt
+            if cin > st[2]:
+                st[2] = cin
 
-    # 先按入住次数降序、ID 升序排序；无搜索词时先切片再解密证件号，减少大表全量解密开销
-    guests.sort(key=lambda g: (-len(by_guest.get(g.id, [])), g.id))
-
-    if q:
-        kw = q.strip().lower()
-        out = []
-        for g in guests:
-            stays = by_guest.get(g.id, [])
-            id_no = decrypt_field(g.id_number)
-            if kw in g.name.lower() or kw in g.phone.lower() or kw in id_no.lower():
-                spend = sum(_stay_amount(r) for r in stays)
-                last = max((s.check_in for s in stays), default=None)
-                out.append(GuestOut(
-                    id=g.id, name=g.name, phone=g.phone, id_number=id_no,
-                    vip_level=g.vip_level, notes=g.notes,
-                    stay_count=len(stays), total_spend=money(spend),
-                    last_stay=last.isoformat() if last else None,
-                ))
-        total = len(out)
-        response.headers["X-Total-Count"] = str(total)
-        return out[offset:offset + limit] if limit is not None else out[offset:]
-
-    total = len(guests)
-    response.headers["X-Total-Count"] = str(total)
-    page = guests[offset:offset + limit] if limit is not None else guests[offset:]
     out = []
     for g in page:
-        stays = by_guest.get(g.id, [])
-        spend = sum(_stay_amount(r) for r in stays)
-        last = max((s.check_in for s in stays), default=None)
+        st = stats.get(g.id)
         out.append(GuestOut(
             id=g.id, name=g.name, phone=g.phone, id_number=decrypt_field(g.id_number),
             vip_level=g.vip_level, notes=g.notes,
-            stay_count=len(stays), total_spend=money(spend),
-            last_stay=last.isoformat() if last else None,
+            stay_count=st[0] if st else 0,
+            total_spend=money(st[1]) if st else 0.0,
+            last_stay=st[2].isoformat() if st else None,
         ))
     return out
 
@@ -134,7 +164,9 @@ def guest_detail(guest_id: int, user: User = Depends(get_current_user), db: Sess
              .filter(Reservation.guest_id == g.id,
                      Reservation.status.in_(["checked_in", "checked_out"]))
              .order_by(Reservation.check_in.desc()).all())
-    rooms = {r.id: r.room_number for r in db.query(Room).filter(Room.hotel_id == g.hotel_id).all()}
+    room_ids = {r.room_id for r in stays if r.room_id}
+    rooms = ({r.id: r.room_number for r in db.query(Room).filter(Room.id.in_(room_ids)).all()}
+             if room_ids else {})
     history = []
     spend = 0
     for r in stays:
@@ -169,8 +201,13 @@ def create_guest(body: GuestBody, hotel_id: int | None = None,
     notes = (body.notes or "").strip()
     _validate_guest_fields(name=name, phone=phone, id_number=id_number, notes=notes)
     _dup_check(db, hid, phone=phone, id_number=id_number)
-    g = Guest(hotel_id=hid, name=name, phone=phone,
-              id_number=encrypt_field(id_number), vip_level=body.vip_level, notes=notes)
+    g = Guest(
+        hotel_id=hid, name=name, phone=phone,
+        id_number=encrypt_field(id_number),
+        id_number_hash=hash_id_number(id_number),
+        id_number_last4_hash=hash_id_last4(id_number),
+        vip_level=body.vip_level, notes=notes,
+    )
     db.add(g)
     db.flush()
     log_op(db, hid, user, "guest_create", "guest", g.id, f"新增客户档案「{g.name}」")
@@ -207,6 +244,8 @@ def update_guest(guest_id: int, body: GuestUpdateBody,
         # 摘要落掩码：操作日志与库同泄露面，不落明文证件号
         changes.append(f"证件号 {mask_id_number(plain_id) or '未登记'}→{mask_id_number(new_id) or '未登记'}")
         g.id_number = encrypt_field(new_id)
+        g.id_number_hash = hash_id_number(new_id)
+        g.id_number_last4_hash = hash_id_last4(new_id)
     if new_notes is not None and new_notes != g.notes:
         changes.append(f"备注「{g.notes or '空'}」→「{new_notes or '空'}」")
         g.notes = new_notes

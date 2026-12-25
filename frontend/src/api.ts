@@ -177,7 +177,7 @@ function redirectToLoginOnce() {
   }
 }
 
-async function request<T = any>(method: string, path: string, body?: any, opts?: { skipHotel?: boolean }): Promise<T> {
+async function requestRaw<T = any>(method: string, path: string, body?: any, opts?: { skipHotel?: boolean }): Promise<{ data: T; headers: Headers }> {
   // 访问令牌临近过期（<60s）先主动续期，省一次 401 往返
   if (token && refreshToken && tokenExp && tokenExp - Date.now() < 60_000 && !path.startsWith('/api/auth/')) {
     await refreshSession()
@@ -239,11 +239,28 @@ async function request<T = any>(method: string, path: string, body?: any, opts?:
     }
   }
   if (!res.ok) throw new ApiError(res.status, data)
-  return data as T
+  return { data: data as T, headers: res.headers }
+}
+
+async function request<T = any>(method: string, path: string, body?: any, opts?: { skipHotel?: boolean }): Promise<T> {
+  const { data } = await requestRaw<T>(method, path, body, opts)
+  return data
+}
+
+export interface PageResult<T> {
+  items: T[]
+  total: number
 }
 
 export const api = {
   get: <T = any>(p: string, opts?: { skipHotel?: boolean }) => request<T>('GET', p, undefined, opts),
+  getPage: async <T = any>(p: string, opts?: { skipHotel?: boolean }): Promise<PageResult<T>> => {
+    const { data, headers } = await requestRaw<T[]>('GET', p, undefined, opts)
+    const items = Array.isArray(data) ? data : []
+    const rawTotal = headers.get('X-Total-Count')
+    const parsed = rawTotal !== null ? Number(rawTotal) : NaN
+    return { items, total: Number.isFinite(parsed) ? parsed : items.length }
+  },
   post: <T = any>(p: string, body?: any, opts?: { skipHotel?: boolean }) => request<T>('POST', p, body ?? {}, opts),
   patch: <T = any>(p: string, body?: any) => request<T>('PATCH', p, body),
   delete: <T = any>(p: string) => request<T>('DELETE', p),
@@ -312,6 +329,39 @@ export interface Reservation {
   /** 仅创建响应：本次开单被并入已有连住订单（未新建订单） */
   merged?: boolean
   operator_name: string | null; created_at: string
+}
+export interface ReservationStatusCounts {
+  all: number
+  pending: number
+  confirmed: number
+  checked_in: number
+  checked_out: number
+  no_show: number
+  cancelled: number
+}
+export interface BillingSummary {
+  total_count: number
+  inhouse_count: number
+  inhouse_unpaid_count: number
+  inhouse_unpaid_amount: number
+  unpaid_count: number
+  unpaid_amount: number
+  overpaid_count: number
+  overpaid_amount: number
+}
+export interface BillingResponse {
+  summary: BillingSummary
+  total: number
+  items: Reservation[]
+}
+export interface ReportOverview {
+  summary: {
+    occupancy: number; adr: number; revpar: number
+    revenue_total: number; revenue_room: number; revenue_other: number
+    sold_nights: number; days: number; rooms: number
+  }
+  trends: { date: string; occupancy: number; revenue: number; revenue_room: number; revenue_other: number }[]
+  room_types: { room_type_id: number; name: string; rooms: number; occupancy: number; adr: number; revenue: number }[]
 }
 export interface OpLog { id: number; time: string; action: string; summary: string; operator: string }
 /** 钟点房到时提醒行（GET /api/reservations/overtime，30s 轮询；按超时降序） */

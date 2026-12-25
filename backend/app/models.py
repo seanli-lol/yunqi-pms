@@ -1,7 +1,7 @@
 """数据模型：多店隔离，业务表均挂 hotel_id"""
 from datetime import date, datetime
 
-from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Integer, Numeric, String, UniqueConstraint
+from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Index, Integer, Numeric, String, UniqueConstraint
 from sqlalchemy.dialects.mysql import DATETIME as MYSQL_DATETIME
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -146,6 +146,11 @@ class Room(Base):
 
 class Guest(Base):
     __tablename__ = "guests"
+    __table_args__ = (
+        Index("ix_guest_hotel_phone", "hotel_id", "phone"),
+        Index("ix_guest_hotel_id_hash", "hotel_id", "id_number_hash"),
+        Index("ix_guest_hotel_id_last4", "hotel_id", "id_number_last4_hash"),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     hotel_id: Mapped[int] = mapped_column(ForeignKey("hotels.id"), index=True)
@@ -154,6 +159,9 @@ class Guest(Base):
     # 证件号静态加密存储（security.encrypt_field，enc1: 前缀密文 ~69 字符，18 位证件号）；
     # API 层解密返回明文（客户页明文口径不变）。列宽 120 对存量 MySQL 库由 _MIGRATION_ALTERTYPES 放宽
     id_number: Mapped[str] = mapped_column(String(120), default="")
+    # 证件号盲索引（HMAC-SHA256，不落明文）：完整号用于查重/精确搜索，后 4 位用于尾号检索
+    id_number_hash: Mapped[str] = mapped_column(String(64), default="")
+    id_number_last4_hash: Mapped[str] = mapped_column(String(64), default="")
     vip_level: Mapped[str] = mapped_column(String(20), default="")
     notes: Mapped[str] = mapped_column(String(200), default="")
     created_at: Mapped[datetime] = mapped_column(DateTimeMS, default=datetime.now)
@@ -161,6 +169,13 @@ class Guest(Base):
 
 class Reservation(Base):
     __tablename__ = "reservations"
+    __table_args__ = (
+        Index("ix_res_hotel_status_ci", "hotel_id", "status", "check_in"),
+        Index("ix_res_hotel_dates", "hotel_id", "check_in", "check_out"),
+        Index("ix_res_hotel_room_status", "hotel_id", "room_id", "status", "check_in"),
+        Index("ix_res_hotel_guest_status", "hotel_id", "guest_id", "status"),
+        Index("ix_res_checkin", "check_in"),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     hotel_id: Mapped[int] = mapped_column(ForeignKey("hotels.id"), index=True)
@@ -193,6 +208,9 @@ class Reservation(Base):
 class FolioItem(Base):
     """账目明细：房费 / 杂费等费用记录"""
     __tablename__ = "folio_items"
+    __table_args__ = (
+        Index("ix_folio_hotel_cat_created", "hotel_id", "category", "created_at"),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     hotel_id: Mapped[int] = mapped_column(ForeignKey("hotels.id"), index=True)
@@ -221,6 +239,10 @@ class Payment(Base):
 class OperationLog(Base):
     """操作日志：经营报表单日明细展示谁在何时做了什么"""
     __tablename__ = "operation_logs"
+    __table_args__ = (
+        Index("ix_oplog_hotel_obj_time", "hotel_id", "object_type", "object_id", "created_at"),
+        Index("ix_oplog_hotel_time", "hotel_id", "created_at"),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     hotel_id: Mapped[int] = mapped_column(ForeignKey("hotels.id"), index=True)
@@ -238,6 +260,9 @@ class OtaAlert(Base):
 
     同店同渠道同单号同类型的未处理提醒只保留一条（插件重试不刷屏）；resolved_at 非空即已处理。"""
     __tablename__ = "ota_alerts"
+    __table_args__ = (
+        Index("ix_ota_alert_hotel_resolved", "hotel_id", "resolved_at"),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     hotel_id: Mapped[int] = mapped_column(ForeignKey("hotels.id"), index=True)

@@ -2,7 +2,7 @@
 from datetime import date, datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
-from sqlalchemy import func as sa_func, or_
+from sqlalchemy import case as sa_case, func as sa_func, or_
 from sqlalchemy.orm import Session
 
 from app.db import get_db
@@ -16,7 +16,7 @@ from app.schemas import (CheckInBody, CheckOutBody, ExtendBody, FolioItemBody,
                          MergeChainBody, PaidTotalBody, PaymentBody, RegistrationBody,
                          ReservationBody, ReservationOut, ReservationPatch)
 from app.routers.payment_methods import assert_method_usable, pay_method_label
-from app.security import decrypt_field, encrypt_field
+from app.security import decrypt_field, encrypt_field, hash_id_last4, hash_id_number
 
 router = APIRouter(prefix="/api/reservations", tags=["reservations"])
 _FRONT_ROLES = ("platform_admin", "admin", "receptionist")
@@ -148,25 +148,36 @@ def recalc_room_charge(db: Session, r: Reservation, *, total_override: float | N
 
 def upsert_guest(db: Session, hotel_id: int, name: str, phone: str, id_number: str) -> Guest:
     g = None
+    id_clean = (id_number or "").strip()
     if phone:
         g = db.query(Guest).filter(Guest.hotel_id == hotel_id, Guest.phone == phone).first()
     if g is None and not phone:
         g = db.query(Guest).filter(Guest.hotel_id == hotel_id, Guest.name == name).first()
     if g is None:
-        # 新建档前校验证件号：同店已有档案用该证件号说明是老客，应走客人联想选中已有档案
-        # （证件号密文存储不可 SQL 等值 → 本店解密内存比对，口径同 guests._dup_check）
-        if id_number.strip():
-            for other in db.query(Guest).filter(Guest.hotel_id == hotel_id):
-                if decrypt_field(other.id_number) == id_number.strip():
-                    raise HTTPException(
-                        400, f"证件号已属于客户档案「{other.name}」，请在客人联想中选择该档案")
-        g = Guest(hotel_id=hotel_id, name=name.strip(), phone=phone.strip(),
-                  id_number=encrypt_field(id_number.strip()))
+        # 新建档前校验证件号：走 (hotel_id, id_number_hash) 盲索引 O(log N)，不扫全表解密
+        if id_clean:
+            id_hash = hash_id_number(id_clean)
+            other = (
+                db.query(Guest)
+                .filter(Guest.hotel_id == hotel_id, Guest.id_number_hash == id_hash)
+                .first()
+            )
+            if other is not None:
+                raise HTTPException(
+                    400, f"证件号已属于客户档案「{other.name}」，请在客人联想中选择该档案")
+        g = Guest(
+            hotel_id=hotel_id, name=name.strip(), phone=phone.strip(),
+            id_number=encrypt_field(id_clean),
+            id_number_hash=hash_id_number(id_clean),
+            id_number_last4_hash=hash_id_last4(id_clean),
+        )
         db.add(g)
         db.flush()
     else:
-        if id_number and not g.id_number:
-            g.id_number = encrypt_field(id_number.strip())
+        if id_clean and not g.id_number:
+            g.id_number = encrypt_field(id_clean)
+            g.id_number_hash = hash_id_number(id_clean)
+            g.id_number_last4_hash = hash_id_last4(id_clean)
     return g
 
 
@@ -318,16 +329,18 @@ def _res_out_batch(db: Session, rows: list[Reservation]) -> list[ReservationOut]
     channels = {c.id: c for c in db.query(Channel).filter(Channel.id.in_(ch_ids)).all()} if ch_ids else {}
     users = {u.id: u for u in db.query(User).filter(User.id.in_(user_ids)).all()} if user_ids else {}
 
-    all_charges = dict(
-        db.query(FolioItem.reservation_id, sa_func.sum(FolioItem.amount))
+    charge_rows = (
+        db.query(
+            FolioItem.reservation_id,
+            sa_func.sum(FolioItem.amount),
+            sa_func.sum(sa_case((FolioItem.category == "room_charge", FolioItem.amount), else_=0)),
+        )
         .filter(FolioItem.reservation_id.in_(res_ids))
-        .group_by(FolioItem.reservation_id).all()
+        .group_by(FolioItem.reservation_id)
+        .all()
     )
-    room_charges = dict(
-        db.query(FolioItem.reservation_id, sa_func.sum(FolioItem.amount))
-        .filter(FolioItem.reservation_id.in_(res_ids), FolioItem.category == "room_charge")
-        .group_by(FolioItem.reservation_id).all()
-    )
+    all_charges = {rid: total for rid, total, _ in charge_rows}
+    room_charges = {rid: rc for rid, _, rc in charge_rows}
     all_pays = dict(
         db.query(Payment.reservation_id, sa_func.sum(Payment.amount))
         .filter(Payment.reservation_id.in_(res_ids))
@@ -381,24 +394,9 @@ def _res_out_batch(db: Session, rows: list[Reservation]) -> list[ReservationOut]
     return out
 
 
-# ---------- 列表 ----------
-@router.get("")
-def list_reservations(
-    response: Response,
-    date_str: str | None = Query(None, alias="date"),      # 抵店日期
-    status: str | None = None,
-    q: str | None = None,             # 客人 / 手机号 / 预订号 / 房号
-    from_date: str | None = None,
-    to_date: str | None = None,
-    limit: int | None = Query(None, ge=1, le=500),
-    offset: int = Query(0, ge=0),
-    hotel_id: int | None = None,
-    user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
-):
-    require_roles(user, _FRONT_ROLES, "无权限查看预订列表")
-    hid = resolve_hotel_id(db, user, hotel_id)
-    qy = db.query(Reservation).filter(Reservation.hotel_id == hid)
+def _apply_list_filters(qy, *, date_str: str | None = None, from_date: str | None = None,
+                        to_date: str | None = None, q: str | None = None):
+    """预订列表与状态计数共用的过滤口径，保证分页与角标严格一致。"""
     if date_str:
         d = _parse_iso_date(date_str, "抵店日期")
         qy = qy.filter(Reservation.check_in == d)
@@ -406,8 +404,6 @@ def list_reservations(
         qy = qy.filter(Reservation.check_out > _parse_iso_date(from_date, "开始日期"))
     if to_date:
         qy = qy.filter(Reservation.check_in < _parse_iso_date(to_date, "结束日期"))
-    if status and status != "all":
-        qy = qy.filter(Reservation.status == status)
     if q and q.strip():
         escaped = q.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
         kw = f"%{escaped}%"
@@ -421,14 +417,177 @@ def list_reservations(
                 Room.room_number.ilike(kw, escape="\\"),
             ))
         )
+    return qy
+
+
+# ---------- 列表 ----------
+@router.get("")
+def list_reservations(
+    response: Response,
+    date_str: str | None = Query(None, alias="date"),      # 抵店日期
+    status: str | None = None,
+    q: str | None = None,             # 客人 / 手机号 / 预订号 / 房号
+    from_date: str | None = None,
+    to_date: str | None = None,
+    limit: int = Query(50, ge=1, le=500),
+    offset: int = Query(0, ge=0),
+    hotel_id: int | None = None,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    require_roles(user, _FRONT_ROLES, "无权限查看预订列表")
+    hid = resolve_hotel_id(db, user, hotel_id)
+    qy = _apply_list_filters(
+        db.query(Reservation).filter(Reservation.hotel_id == hid),
+        date_str=date_str, from_date=from_date, to_date=to_date, q=q,
+    )
+    if status and status != "all":
+        qy = qy.filter(Reservation.status == status)
     total = qy.count()
     response.headers["X-Total-Count"] = str(total)
     qy = qy.order_by(Reservation.check_in.desc(), Reservation.id.desc())
     if offset:
         qy = qy.offset(offset)
-    if limit is not None:
-        qy = qy.limit(limit)
+    qy = qy.limit(limit)
     return _res_out_batch(db, qy.all())
+
+
+# ---------- 状态计数（预订页分页后的各状态角标） ----------
+@router.get("/status-counts")
+def reservation_status_counts(
+    date_str: str | None = Query(None, alias="date"),
+    q: str | None = None,
+    from_date: str | None = None,
+    to_date: str | None = None,
+    hotel_id: int | None = None,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    require_roles(user, _FRONT_ROLES, "无权限查看预订列表")
+    hid = resolve_hotel_id(db, user, hotel_id)
+    qy = _apply_list_filters(
+        db.query(Reservation.status, sa_func.count(Reservation.id)).filter(Reservation.hotel_id == hid),
+        date_str=date_str, from_date=from_date, to_date=to_date, q=q,
+    )
+    rows = qy.group_by(Reservation.status).all()
+    counts = {st: int(cnt) for st, cnt in rows}
+    total = sum(counts.values())
+    return {
+        "all": total,
+        "pending": counts.get("pending", 0),
+        "confirmed": counts.get("confirmed", 0),
+        "checked_in": counts.get("checked_in", 0),
+        "checked_out": counts.get("checked_out", 0),
+        "no_show": counts.get("no_show", 0),
+        "cancelled": counts.get("cancelled", 0),
+    }
+
+
+# ---------- 账务分页与汇总（SQL 下推过滤，避免拉取全量历史已离店订单） ----------
+@router.get("/billing")
+def billing_reservations(
+    response: Response,
+    tab: str = Query("active"),
+    q: str | None = None,
+    limit: int = Query(50, ge=1, le=500),
+    offset: int = Query(0, ge=0),
+    hotel_id: int | None = None,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """账务页专用聚合与分页：
+    tab = active（默认：在住或未结清或待退款）| inhouse | unpaid | overpaid | all。
+    顶部卡片汇总由 SQL 条件聚合一次算出；列表在 SQL 层过滤并分页，不再拉取全库历史离店单。
+    """
+    require_roles(user, _FRONT_ROLES, "无权限查看账务列表")
+    if tab not in ("active", "inhouse", "unpaid", "overpaid", "all"):
+        raise HTTPException(400, "无效的账务筛选标签")
+    hid = resolve_hotel_id(db, user, hotel_id)
+
+    charge_sq = (
+        db.query(FolioItem.reservation_id.label("rid"), sa_func.sum(FolioItem.amount).label("chg"))
+        .filter(FolioItem.hotel_id == hid)
+        .group_by(FolioItem.reservation_id)
+        .subquery()
+    )
+    pay_sq = (
+        db.query(Payment.reservation_id.label("rid"), sa_func.sum(Payment.amount).label("paid"))
+        .filter(Payment.hotel_id == hid)
+        .group_by(Payment.reservation_id)
+        .subquery()
+    )
+    bal_expr = sa_func.coalesce(charge_sq.c.chg, 0) - sa_func.coalesce(pay_sq.c.paid, 0)
+
+    stat_row = (
+        db.query(
+            sa_func.count(Reservation.id),
+            sa_func.sum(sa_case((Reservation.status == "checked_in", 1), else_=0)),
+            sa_func.sum(sa_case(((Reservation.status == "checked_in") & (bal_expr >= 0.005), 1), else_=0)),
+            sa_func.sum(sa_case(((Reservation.status == "checked_in") & (bal_expr >= 0.005), bal_expr), else_=0)),
+            sa_func.sum(sa_case((bal_expr >= 0.005, 1), else_=0)),
+            sa_func.sum(sa_case((bal_expr >= 0.005, bal_expr), else_=0)),
+            sa_func.sum(sa_case((bal_expr <= -0.005, 1), else_=0)),
+            sa_func.sum(sa_case((bal_expr <= -0.005, -bal_expr), else_=0)),
+        )
+        .select_from(Reservation)
+        .outerjoin(charge_sq, Reservation.id == charge_sq.c.rid)
+        .outerjoin(pay_sq, Reservation.id == pay_sq.c.rid)
+        .filter(Reservation.hotel_id == hid, Reservation.status.in_(["checked_in", "checked_out"]))
+        .one()
+    )
+    summary = {
+        "total_count": int(stat_row[0] or 0),
+        "inhouse_count": int(stat_row[1] or 0),
+        "inhouse_unpaid_count": int(stat_row[2] or 0),
+        "inhouse_unpaid_amount": money(stat_row[3] or 0),
+        "unpaid_count": int(stat_row[4] or 0),
+        "unpaid_amount": money(stat_row[5] or 0),
+        "overpaid_count": int(stat_row[6] or 0),
+        "overpaid_amount": money(stat_row[7] or 0),
+    }
+
+    list_qy = (
+        db.query(Reservation)
+        .outerjoin(charge_sq, Reservation.id == charge_sq.c.rid)
+        .outerjoin(pay_sq, Reservation.id == pay_sq.c.rid)
+        .filter(Reservation.hotel_id == hid, Reservation.status.in_(["checked_in", "checked_out"]))
+    )
+    if tab == "active":
+        list_qy = list_qy.filter(or_(
+            Reservation.status == "checked_in",
+            bal_expr >= 0.005,
+            bal_expr <= -0.005,
+        ))
+    elif tab == "inhouse":
+        list_qy = list_qy.filter(Reservation.status == "checked_in")
+    elif tab == "unpaid":
+        list_qy = list_qy.filter(bal_expr >= 0.005)
+    elif tab == "overpaid":
+        list_qy = list_qy.filter(bal_expr <= -0.005)
+
+    list_qy = _apply_list_filters(list_qy, q=q)
+    total = list_qy.count()
+    response.headers["X-Total-Count"] = str(total)
+
+    if tab == "unpaid":
+        list_qy = list_qy.order_by(bal_expr.desc(), Reservation.id.desc())
+    elif tab == "overpaid":
+        list_qy = list_qy.order_by(bal_expr.asc(), Reservation.id.desc())
+    else:
+        list_qy = list_qy.order_by(
+            sa_case((Reservation.status == "checked_in", 0), else_=1),
+            bal_expr.desc(),
+            Reservation.check_in.desc(),
+            Reservation.id.desc(),
+        )
+    if offset:
+        list_qy = list_qy.offset(offset)
+    rows = list_qy.limit(limit).all()
+    return {
+        "summary": summary,
+        "total": total,
+        "items": _res_out_batch(db, rows),
+    }
 
 
 # ---------- 创建（预订管理 / 房态盘直接预订共用） ----------

@@ -3,7 +3,7 @@ from sqlalchemy import Integer, create_engine, event, inspect, text
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 from app.config import DATABASE_URL
-from app.security import encrypt_field
+from app.security import decrypt_field, encrypt_field, hash_id_last4, hash_id_number
 
 # check_same_thread 是 SQLite 专属参数，MySQL（PyMySQL）不认识，按方言条件传入
 _is_sqlite = DATABASE_URL.startswith("sqlite")
@@ -47,6 +47,9 @@ _MIGRATION_COLUMNS = [
     # 钟点房到时提醒：实际入住时刻（DATETIME 含时分秒），办理入住写入、撤销入住清空
     ("reservations", "actual_check_in", "DATETIME NULL"),
     ("guests", "id_number", "VARCHAR(40) NOT NULL DEFAULT ''"),
+    # 证件号盲索引（完整号 + 后 4 位 HMAC-SHA256，不落明文）
+    ("guests", "id_number_hash", "VARCHAR(64) NOT NULL DEFAULT ''"),
+    ("guests", "id_number_last4_hash", "VARCHAR(64) NOT NULL DEFAULT ''"),
     ("payments", "remark", "VARCHAR(120) NOT NULL DEFAULT ''"),
     # OTA 同步：外部渠道订单号（「单号#间序号」），手工开单为 NULL
     ("reservations", "external_ref", "VARCHAR(64) NULL"),
@@ -73,6 +76,22 @@ _MIGRATION_ALTERTYPES_NUMERIC = [
     ("payments", "amount", "DECIMAL(12,2) NOT NULL DEFAULT 0"),
 ]
 
+# 复合索引补齐（SQLite / MySQL 通用；已有同名索引时跳过，幂等）
+_MIGRATION_INDEXES = [
+    ("guests", "ix_guest_hotel_phone", ("hotel_id", "phone")),
+    ("guests", "ix_guest_hotel_id_hash", ("hotel_id", "id_number_hash")),
+    ("guests", "ix_guest_hotel_id_last4", ("hotel_id", "id_number_last4_hash")),
+    ("reservations", "ix_res_hotel_status_ci", ("hotel_id", "status", "check_in")),
+    ("reservations", "ix_res_hotel_dates", ("hotel_id", "check_in", "check_out")),
+    ("reservations", "ix_res_hotel_room_status", ("hotel_id", "room_id", "status", "check_in")),
+    ("reservations", "ix_res_hotel_guest_status", ("hotel_id", "guest_id", "status")),
+    ("reservations", "ix_res_checkin", ("check_in",)),
+    ("folio_items", "ix_folio_hotel_cat_created", ("hotel_id", "category", "created_at")),
+    ("operation_logs", "ix_oplog_hotel_obj_time", ("hotel_id", "object_type", "object_id", "created_at")),
+    ("operation_logs", "ix_oplog_hotel_time", ("hotel_id", "created_at")),
+    ("ota_alerts", "ix_ota_alert_hotel_resolved", ("hotel_id", "resolved_at")),
+]
+
 
 def run_db_migrations() -> None:
     """列存在性用 SQLAlchemy inspector 探测（SQLite/MySQL 通用），ALTER 语句两方言兼容。"""
@@ -97,6 +116,17 @@ def run_db_migrations() -> None:
                 col = next((c for c in insp.get_columns(table) if c["name"] == column), None)
                 if col and isinstance(col["type"], Integer):
                     conn.execute(text(f"ALTER TABLE {table} MODIFY {column} {ddl}"))
+        # 复合索引幂等补齐（新建表已由 create_all 建好，这里服务存量库升级）
+        existing_idx_cache: dict[str, set[str]] = {}
+        for table, idx_name, cols in _MIGRATION_INDEXES:
+            if not insp.has_table(table):
+                continue
+            if table not in existing_idx_cache:
+                existing_idx_cache[table] = {ix["name"] for ix in insp.get_indexes(table)}
+            if idx_name not in existing_idx_cache[table]:
+                col_sql = ", ".join(cols)
+                conn.execute(text(f"CREATE INDEX {idx_name} ON {table} ({col_sql})"))
+                existing_idx_cache[table].add(idx_name)
 
 
 def backfill_encrypted_fields(db: Session) -> None:
@@ -112,6 +142,21 @@ def backfill_encrypted_fields(db: Session) -> None:
             .all())
     for g in rows:
         g.id_number = encrypt_field(g.id_number, allow_prefixed=True)
+    if rows:
+        db.commit()
+
+
+def backfill_guest_id_hashes(db: Session) -> None:
+    """存量证件号盲索引一次性回填（幂等：仅处理有证件号但缺哈希的行）。"""
+    from app.models import Guest  # noqa: PLC0415
+
+    rows = (db.query(Guest)
+            .filter(Guest.id_number != "", Guest.id_number_hash == "")
+            .all())
+    for g in rows:
+        plain = decrypt_field(g.id_number)
+        g.id_number_hash = hash_id_number(plain)
+        g.id_number_last4_hash = hash_id_last4(plain)
     if rows:
         db.commit()
 

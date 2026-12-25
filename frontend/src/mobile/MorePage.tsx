@@ -27,7 +27,7 @@ export default function MorePage() {
     enabled: canSwitch,
   })
   const dash = useQuery({
-    queryKey: ['dashboard'],
+    queryKey: ['dashboard', activeHotelId],
     queryFn: () => api.get<DashData>('/api/dashboard'),
     enabled: !!activeHotelId,
     staleTime: 30_000,

@@ -6,6 +6,7 @@ from collections import defaultdict, deque
 from datetime import datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Request
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 import app.captcha as captcha
@@ -111,12 +112,25 @@ def _client_fingerprint(request: Request) -> str:
 
 
 def _issue_refresh(db: Session, user: User) -> str:
-    """签发刷新令牌：DB 只落哈希，返回明文给客户端"""
+    """签发刷新令牌：DB 只落哈希，返回明文给客户端；顺手清理该用户已过期或吊销超 24h 的旧记录防表膨胀。"""
+    now = datetime.now()
+    stale_revoked_before = now - timedelta(hours=24)
+    (
+        db.query(RefreshToken)
+        .filter(
+            RefreshToken.user_id == user.id,
+            or_(
+                RefreshToken.expires_at < now,
+                RefreshToken.revoked_at < stale_revoked_before,
+            ),
+        )
+        .delete(synchronize_session=False)
+    )
     raw = new_refresh_token()
     db.add(RefreshToken(
         user_id=user.id,
         token_hash=hash_token(raw),
-        expires_at=datetime.now() + timedelta(days=REFRESH_TOKEN_DAYS),
+        expires_at=now + timedelta(days=REFRESH_TOKEN_DAYS),
     ))
     return raw
 

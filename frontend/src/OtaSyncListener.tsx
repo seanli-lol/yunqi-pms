@@ -7,6 +7,19 @@ import { useToast } from './ui'
  * 向 window 派发 `pms:ota-sync` 事件；这里让所有查询失效，当前页面立即重拉，
  * 并 toast 一句发生了什么——前台不用手动刷新就能看到新单。AppShell 挂载，无界面。
  */
+const OTA_AFFECTED_KEYS = [
+  ['board'],
+  ['rooms'],
+  ['reservations'],
+  ['reservation-status-counts'],
+  ['billing-list'],
+  ['billing-modal'],
+  ['dashboard'],
+  ['hourly-overtime'],
+  ['fd-arrivals'],
+  ['fd-inhouse'],
+] as const
+
 export default function OtaSyncListener() {
   const qc = useQueryClient()
   const toast = useToast()
@@ -14,7 +27,9 @@ export default function OtaSyncListener() {
     const onSync = (e: Event) => {
       const raw = (e as CustomEvent<{ message?: unknown }>).detail?.message
       const msg = typeof raw === 'string' ? raw.trim() : ''
-      qc.invalidateQueries()
+      for (const queryKey of OTA_AFFECTED_KEYS) {
+        qc.invalidateQueries({ queryKey })
+      }
       if (msg) toast(msg)
     }
     window.addEventListener('pms:ota-sync', onSync)

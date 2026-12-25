@@ -19,11 +19,11 @@ export default function FrontDesk() {
 
   const arrivals = useQuery({
     queryKey: ['fd-arrivals', today],
-    queryFn: () => api.get<Reservation[]>(`/api/reservations?date=${today}`),
+    queryFn: () => api.get<Reservation[]>(`/api/reservations?date=${today}&limit=200`),
   })
   const inhouse = useQuery({
     queryKey: ['fd-inhouse'],
-    queryFn: () => api.get<Reservation[]>('/api/reservations?status=checked_in'),
+    queryFn: () => api.get<Reservation[]>('/api/reservations?status=checked_in&limit=200'),
   })
   const invalidate = () => {
     qc.invalidateQueries({ queryKey: ['fd-arrivals'] })

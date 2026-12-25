@@ -242,6 +242,8 @@ function DesktopRooms() {
     qc.invalidateQueries({ queryKey: ['rooms'] })
     qc.invalidateQueries({ queryKey: ['dashboard'] })
     qc.invalidateQueries({ queryKey: ['reservations'] })
+    qc.invalidateQueries({ queryKey: ['reservation-status-counts'] })
+    qc.invalidateQueries({ queryKey: ['billing-list'] })
     qc.invalidateQueries({ queryKey: ['hourly-overtime'] })
     // 详情、账目与操作日志一并失效：入住/退房/延住/改期后重新点开必须看到最新状态与日志
     qc.invalidateQueries({ queryKey: ['reservation'] })
@@ -2005,13 +2007,13 @@ function RoomsSearchBox({ onSelectOrder, onSelectGuest }: {
   const resQuery = useQuery({
     queryKey: ['rooms-search-res', debouncedQ],
     enabled: debouncedQ.length > 0,
-    queryFn: () => api.get<Reservation[]>(`/api/reservations?q=${encodeURIComponent(debouncedQ)}`),
+    queryFn: () => api.get<Reservation[]>(`/api/reservations?q=${encodeURIComponent(debouncedQ)}&limit=10`),
     staleTime: 10_000,
   })
   const guestQuery = useQuery({
     queryKey: ['rooms-search-guests', debouncedQ],
     enabled: debouncedQ.length > 0,
-    queryFn: () => api.get<Guest[]>(`/api/guests?q=${encodeURIComponent(debouncedQ)}`),
+    queryFn: () => api.get<Guest[]>(`/api/guests?q=${encodeURIComponent(debouncedQ)}&limit=10`),
     staleTime: 10_000,
   })
 

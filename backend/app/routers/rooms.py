@@ -74,15 +74,32 @@ def _tiers_tag(tiers: list[HourlyRate]) -> str:
 def list_room_types(hotel_id: int | None = None, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     hid = resolve_hotel_id(db, user, hotel_id)
     types = db.query(RoomType).filter(RoomType.hotel_id == hid).order_by(RoomType.id).all()
-    out = []
-    for t in types:
-        out.append(RoomTypeOut(
+    if not types:
+        return []
+    tids = [t.id for t in types]
+    tiers_by_type: dict[int, list[HourlyRateOut]] = {}
+    for x in (
+        db.query(HourlyRate)
+        .filter(HourlyRate.room_type_id.in_(tids))
+        .order_by(HourlyRate.hours)
+        .all()
+    ):
+        tiers_by_type.setdefault(x.room_type_id, []).append(HourlyRateOut(id=x.id, hours=x.hours, price=x.price))
+    room_counts = dict(
+        db.query(Room.room_type_id, sa_func.count(Room.id))
+        .filter(Room.hotel_id == hid, Room.room_type_id.in_(tids))
+        .group_by(Room.room_type_id)
+        .all()
+    )
+    return [
+        RoomTypeOut(
             id=t.id, name=t.name, base_price=t.base_price, hourly_price=t.hourly_price,
             capacity=t.capacity, description=t.description,
-            hourly_rates=[HourlyRateOut(id=x.id, hours=x.hours, price=x.price) for x in _type_tiers(db, t)],
-            room_count=db.query(Room).filter(Room.room_type_id == t.id).count(),
-        ))
-    return out
+            hourly_rates=tiers_by_type.get(t.id, []),
+            room_count=int(room_counts.get(t.id, 0)),
+        )
+        for t in types
+    ]
 
 
 @router.post("/room-types", response_model=RoomTypeOut)

@@ -4,9 +4,9 @@ import { useLocation } from 'react-router-dom'
 import {
   api, addDaysIso, fmtMoney, maskPhone, md, moneyInputText, round2, todayIso,
   usePayMethods, RES_STATUS_LABEL,
-  type Channel, type Reservation, type RoomType,
+  type Channel, type Reservation, type ReservationStatusCounts, type RoomType,
 } from '../api'
-import { ConfirmDialog, Dialog, Field, PageHead, Segmented, Spinner, useToast, RES_STATUS_BADGE } from '../ui'
+import { ConfirmDialog, Dialog, Field, PageHead, Pagination, Segmented, Spinner, useDebounce, useToast, RES_STATUS_BADGE } from '../ui'
 import { DateRangeInput, DateRangePopover, diffDaysIso, shiftIso, useDateRangePicker } from '../datePicker'
 import { AddPaymentDialog, EditBookingDialog } from '../dialogs'
 import { GuestNameInput } from '../GuestNameInput'
@@ -21,13 +21,17 @@ const STATUS_TABS = [
   { key: 'cancelled', label: '已取消' },
 ] as const
 
+const PAGE_SIZE = 50
+
 export default function Reservations() {
   const toast = useToast()
   const qc = useQueryClient()
   const loc = useLocation()
   const [status, setStatus] = useState<string>('all')
   const [q, setQ] = useState('')
+  const debouncedQ = useDebounce(q.trim(), 300)
   const [dateMode, setDateMode] = useState<'today' | 'all'>('all')
+  const [page, setPage] = useState(1)
   const [newOpen, setNewOpen] = useState(false)
   /** 取消预订确认弹层（应用内弹层替代 window.confirm） */
   const [cancelRes, setCancelRes] = useState<Reservation | null>(null)
@@ -41,21 +45,41 @@ export default function Reservations() {
 
   useEffect(() => {
     const st = (loc.state as any)?.status
-    if (st) { setStatus(st); setDateMode('all') }
+    if (st) { setStatus(st); setDateMode('all'); setPage(1) }
   }, [loc.state])
 
+  // 筛选条件变化时回到第 1 页
+  useEffect(() => { setPage(1) }, [status, debouncedQ, dateMode])
+
   const list = useQuery({
-    queryKey: ['reservations', status, q, dateMode],
+    queryKey: ['reservations', status, debouncedQ, dateMode, page],
     queryFn: () => {
       const p = new URLSearchParams()
       if (status !== 'all') p.set('status', status)
-      if (q) p.set('q', q)
+      if (debouncedQ) p.set('q', debouncedQ)
       if (dateMode === 'today') p.set('date', todayIso())
-      return api.get<Reservation[]>(`/api/reservations?${p.toString()}`)
+      p.set('limit', String(PAGE_SIZE))
+      p.set('offset', String((page - 1) * PAGE_SIZE))
+      return api.getPage<Reservation>(`/api/reservations?${p.toString()}`)
+    },
+  })
+  const statusCounts = useQuery({
+    queryKey: ['reservation-status-counts', debouncedQ, dateMode],
+    queryFn: () => {
+      const p = new URLSearchParams()
+      if (debouncedQ) p.set('q', debouncedQ)
+      if (dateMode === 'today') p.set('date', todayIso())
+      const qs = p.toString()
+      return api.get<ReservationStatusCounts>(`/api/reservations/status-counts${qs ? `?${qs}` : ''}`)
     },
   })
   const channels = useQuery({ queryKey: ['channels'], queryFn: () => api.get<Channel[]>('/api/channels') })
   const types = useQuery({ queryKey: ['room-types'], queryFn: () => api.get<RoomType[]>('/api/room-types') })
+
+  const invalidateRes = () => {
+    qc.invalidateQueries({ queryKey: ['reservations'] })
+    qc.invalidateQueries({ queryKey: ['reservation-status-counts'] })
+  }
 
   const mut = useMutation({
     mutationFn: (p: { path: string; body?: any; label: string; method?: string }) => {
@@ -67,17 +91,16 @@ export default function Reservations() {
       toast(data?.merged
         ? `已并入该客人的连住订单 ${data.code}（${data.nights} 晚，房费合计 ${fmtMoney(data.room_charge_total ?? 0)}）`
         : p.label)
-      qc.invalidateQueries({ queryKey: ['reservations'] })
+      invalidateRes()
     },
     onError: (e: any) => toast(e.message ?? '操作失败'),
   })
 
-  const rows = list.data ?? []
-  const counts: Record<string, number> = {}
-  // 全量计数（不含筛选）：轻量做法——仅在 all 页统计
-  if (status === 'all') {
-    for (const r of rows) counts[r.status] = (counts[r.status] ?? 0) + 1
-  }
+  const rows = list.data?.items ?? []
+  const total = list.data?.total ?? 0
+  const counts: Record<string, number> = statusCounts.data
+    ? { ...statusCounts.data }
+    : {}
 
   /* ---------- 编辑预订（PATCH /api/reservations/{id}，后端同步客户档案与房费） ---------- */
   const editMut = useMutation({
@@ -86,7 +109,7 @@ export default function Reservations() {
     onSuccess: () => {
       toast('预订已更新')
       setEditRes(null)
-      qc.invalidateQueries({ queryKey: ['reservations'] })
+      invalidateRes()
     },
     onError: (e: any) => toast(e.message ?? '保存失败'),
   })
@@ -98,7 +121,7 @@ export default function Reservations() {
     onSuccess: (_data, p) => {
       toast(`已收款 ${fmtMoney(p.body.amount)}${p.body.remark ? `（${p.body.remark}）` : ''}`)
       setPayRes(null)
-      qc.invalidateQueries({ queryKey: ['reservations'] })
+      invalidateRes()
     },
     onError: (e: any) => toast(e.message ?? '收款失败'),
   })
@@ -107,7 +130,7 @@ export default function Reservations() {
     <>
       <PageHead
         title="预订管理"
-        desc={`共 ${rows.length} 条预订`}
+        desc={`共 ${total} 条预订`}
         actions={<button className="btn btn-primary" onClick={() => setNewOpen(true)}>新建预订</button>}
       />
 
@@ -126,7 +149,7 @@ export default function Reservations() {
             <button key={t.key} className={`chip${status === t.key ? ' active' : ''}`}
                     onClick={() => setStatus(t.key)}>
               {t.label}
-              {status === 'all' && t.key !== 'all' && counts[t.key] ? <span className="n">{counts[t.key]}</span> : null}
+              {t.key !== 'all' && counts[t.key] ? <span className="n">{counts[t.key]}</span> : null}
             </button>
           ))}
         </div>
@@ -200,6 +223,7 @@ export default function Reservations() {
               </tbody>
             </table>
           </div>
+          <Pagination page={page} pageSize={PAGE_SIZE} total={total} onChange={setPage} />
         </div>
       )}
 

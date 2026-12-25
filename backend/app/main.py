@@ -5,7 +5,8 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.config import DOCS_ENABLED, FRONTEND_ORIGINS
-from app.db import Base, SessionLocal, engine, backfill_encrypted_fields, backfill_user_hotels, run_db_migrations
+from app.db import (Base, SessionLocal, engine, backfill_encrypted_fields,
+                    backfill_guest_id_hashes, backfill_user_hotels, run_db_migrations)
 from app.models import Hotel
 from app.routers import auth, channels, guests, hotels, reports, reservations, rooms
 from app.routers import ota, payment_methods
@@ -20,6 +21,7 @@ async def lifespan(app: FastAPI):
     db = SessionLocal()
     try:
         backfill_encrypted_fields(db)  # 存量明文证件号 → 密文（幂等，seed 前执行）
+        backfill_guest_id_hashes(db)   # 存量密文证件号 → 完整/后4位盲索引（幂等）
         backfill_user_hotels(db)  # 存量员工补账号-酒店绑定行（幂等，seed 前执行）
         ensure_seed(db)
         backfill_hourly_tiers(db)  # 存量单值钟点价 → 多档位（幂等：有档位的房型跳过）
@@ -47,6 +49,7 @@ app.add_middleware(
     allow_credentials=False,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type", "Accept"],
+    expose_headers=["X-Total-Count"],
 )
 
 app.include_router(auth.router)

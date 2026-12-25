@@ -235,3 +235,40 @@ export function Spinner() {
     </div>
   )
 }
+
+/** 输入防抖：避免搜索框每次按键都打后端 */
+export function useDebounce<T>(value: T, delayMs = 300): T {
+  const [debounced, setDebounced] = useState(value)
+  useEffect(() => {
+    const t = window.setTimeout(() => setDebounced(value), delayMs)
+    return () => window.clearTimeout(t)
+  }, [value, delayMs])
+  return debounced
+}
+
+/** 轻量分页栏：展示总数与当前页范围，单页不占位 */
+export function Pagination({ page, pageSize, total, onChange }: {
+  page: number
+  pageSize: number
+  total: number
+  onChange: (nextPage: number) => void
+}) {
+  const totalPages = Math.max(1, Math.ceil(total / pageSize))
+  if (total <= pageSize) return null
+  const from = (page - 1) * pageSize + 1
+  const to = Math.min(total, page * pageSize)
+  return (
+    <div style={{
+      display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+      padding: '12px 16px', borderTop: '1px solid var(--hairline-soft)',
+      fontSize: 13, color: 'var(--text-secondary)', gap: 12, flexWrap: 'wrap',
+    }}>
+      <span>第 {from}–{to} 条，共 {total} 条</span>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+        <button type="button" className="btn btn-ghost btn-sm" disabled={page <= 1} onClick={() => onChange(page - 1)}>上一页</button>
+        <span style={{ fontVariantNumeric: 'tabular-nums' }}>{page} / {totalPages}</span>
+        <button type="button" className="btn btn-ghost btn-sm" disabled={page >= totalPages} onClick={() => onChange(page + 1)}>下一页</button>
+      </div>
+    </div>
+  )
+}

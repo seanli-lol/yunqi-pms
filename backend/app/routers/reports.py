@@ -1,8 +1,8 @@
 """经营报表与仪表盘：自定义时间范围、趋势、单日明细（含操作人）"""
 from datetime import date, datetime, timedelta
 
-from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import func as sa_func
+from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy import case as sa_case, func as sa_func, or_
 from sqlalchemy.orm import Session
 
 from app.db import get_db
@@ -88,7 +88,17 @@ def _aggregate_report(db: Session, hotel_id: int, frm: date, to: date):
     type_half_nights: dict[int, int] = {}
 
     res_list = (
-        db.query(Reservation)
+        db.query(
+            Reservation.id,
+            Reservation.check_in,
+            Reservation.check_out,
+            Reservation.actual_check_out,
+            Reservation.status,
+            Reservation.stay_type,
+            Reservation.hours,
+            Reservation.rate,
+            Reservation.room_type_id,
+        )
         .filter(
             Reservation.hotel_id == hotel_id,
             Reservation.status.in_(_REPORT_STATUSES),
@@ -98,16 +108,20 @@ def _aggregate_report(db: Session, hotel_id: int, frm: date, to: date):
         .all()
     )
     res_ids = [r.id for r in res_list]
-    rc_by_res: dict[int, list[FolioItem]] = {}
+    rc_by_res: dict[int, list] = {}
     if res_ids:
-        rc_rows = (
-            db.query(FolioItem)
-            .filter(FolioItem.reservation_id.in_(res_ids), FolioItem.category == "room_charge")
-            .order_by(FolioItem.created_at, FolioItem.id)
-            .all()
-        )
-        for item in rc_rows:
-            rc_by_res.setdefault(item.reservation_id, []).append(item)
+        # 分块查询避免跨年大查询 IN (...) 触碰参数上限
+        chunk_size = 1000
+        for i in range(0, len(res_ids), chunk_size):
+            chunk = res_ids[i:i + chunk_size]
+            rc_rows = (
+                db.query(FolioItem.reservation_id, FolioItem.amount, FolioItem.created_at)
+                .filter(FolioItem.reservation_id.in_(chunk), FolioItem.category == "room_charge")
+                .order_by(FolioItem.created_at, FolioItem.id)
+                .all()
+            )
+            for item in rc_rows:
+                rc_by_res.setdefault(item.reservation_id, []).append(item)
 
     for r in res_list:
         eff_out = _effective_out(r)
@@ -124,8 +138,10 @@ def _aggregate_report(db: Session, hotel_id: int, frm: date, to: date):
 
     start_dt = datetime.combine(frm, datetime.min.time())
     end_dt = datetime.combine(end_excl, datetime.min.time())
+    # 杂费在 SQL 层按日聚合（最多返回 366 行），不再把整年明细行拉入 Python 内存
+    other_day_expr = sa_func.date(FolioItem.created_at)
     other_rows = (
-        db.query(FolioItem)
+        db.query(other_day_expr, sa_func.sum(FolioItem.amount))
         .join(Reservation, FolioItem.reservation_id == Reservation.id)
         .filter(
             FolioItem.hotel_id == hotel_id,
@@ -135,12 +151,15 @@ def _aggregate_report(db: Session, hotel_id: int, frm: date, to: date):
             FolioItem.created_at >= start_dt,
             FolioItem.created_at < end_dt,
         )
+        .group_by(other_day_expr)
         .all()
     )
-    for x in other_rows:
-        d = x.created_at.date()
+    for raw_d, total_amt in other_rows:
+        if raw_d is None:
+            continue
+        d = raw_d if isinstance(raw_d, date) else date.fromisoformat(str(raw_d)[:10])
         if d in day_other_cents:
-            day_other_cents[d] += round(float(x.amount) * 100)
+            day_other_cents[d] += round(float(total_amt or 0) * 100)
 
     return {
         "dates": dates,
@@ -155,17 +174,8 @@ def _aggregate_report(db: Session, hotel_id: int, frm: date, to: date):
     }
 
 
-@router.get("/reports/summary")
-def reports_summary(from_date: str | None = None, to_date: str | None = None,
-                    hotel_id: int | None = None,
-                    user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    require_roles(user, _REPORT_ROLES, "无权限查看经营报表")
-    hid = resolve_hotel_id(db, user, hotel_id)
-    frm, to = _range_params(from_date, to_date)
-    days = (to - frm).days + 1
-    total_rooms = db.query(Room).filter(Room.hotel_id == hid).count()
+def _build_summary(agg: dict, total_rooms: int, days: int) -> dict:
     available = total_rooms * days
-    agg = _aggregate_report(db, hid, frm, to)
     sold = agg["sold_nights"]
     room_total = agg["room_total"]
     other_total = agg["other_total"]
@@ -181,15 +191,7 @@ def reports_summary(from_date: str | None = None, to_date: str | None = None,
     }
 
 
-@router.get("/reports/trends")
-def reports_trends(from_date: str | None = None, to_date: str | None = None,
-                   hotel_id: int | None = None,
-                   user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    require_roles(user, _REPORT_ROLES, "无权限查看经营报表")
-    hid = resolve_hotel_id(db, user, hotel_id)
-    frm, to = _range_params(from_date, to_date)
-    total_rooms = db.query(Room).filter(Room.hotel_id == hid).count()
-    agg = _aggregate_report(db, hid, frm, to)
+def _build_trends(agg: dict, total_rooms: int) -> list[dict]:
     out = []
     for d in agg["dates"]:
         sold = agg["day_half_nights"][d] / 2
@@ -205,20 +207,12 @@ def reports_trends(from_date: str | None = None, to_date: str | None = None,
     return out
 
 
-@router.get("/reports/room-types")
-def reports_room_types(from_date: str | None = None, to_date: str | None = None,
-                       hotel_id: int | None = None,
-                       user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    require_roles(user, _REPORT_ROLES, "无权限查看经营报表")
-    hid = resolve_hotel_id(db, user, hotel_id)
-    frm, to = _range_params(from_date, to_date)
-    days = (to - frm).days + 1
+def _build_room_types(db: Session, hid: int, agg: dict, days: int) -> list[dict]:
     types = db.query(RoomType).filter(RoomType.hotel_id == hid).all()
     room_counts = dict(
         db.query(Room.room_type_id, sa_func.count(Room.id))
         .filter(Room.hotel_id == hid).group_by(Room.room_type_id).all()
     )
-    agg = _aggregate_report(db, hid, frm, to)
     out = []
     for t in types:
         rooms = room_counts.get(t.id, 0)
@@ -234,8 +228,64 @@ def reports_room_types(from_date: str | None = None, to_date: str | None = None,
     return out
 
 
+@router.get("/reports/overview")
+def reports_overview(from_date: str | None = None, to_date: str | None = None,
+                     hotel_id: int | None = None,
+                     user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """经营报表合一接口：单次 _aggregate_report 返回 summary + trends + room_types，消除三连发重复计算。"""
+    require_roles(user, _REPORT_ROLES, "无权限查看经营报表")
+    hid = resolve_hotel_id(db, user, hotel_id)
+    frm, to = _range_params(from_date, to_date)
+    days = (to - frm).days + 1
+    total_rooms = db.query(Room).filter(Room.hotel_id == hid).count()
+    agg = _aggregate_report(db, hid, frm, to)
+    return {
+        "summary": _build_summary(agg, total_rooms, days),
+        "trends": _build_trends(agg, total_rooms),
+        "room_types": _build_room_types(db, hid, agg, days),
+    }
+
+
+@router.get("/reports/summary")
+def reports_summary(from_date: str | None = None, to_date: str | None = None,
+                    hotel_id: int | None = None,
+                    user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    require_roles(user, _REPORT_ROLES, "无权限查看经营报表")
+    hid = resolve_hotel_id(db, user, hotel_id)
+    frm, to = _range_params(from_date, to_date)
+    days = (to - frm).days + 1
+    total_rooms = db.query(Room).filter(Room.hotel_id == hid).count()
+    agg = _aggregate_report(db, hid, frm, to)
+    return _build_summary(agg, total_rooms, days)
+
+
+@router.get("/reports/trends")
+def reports_trends(from_date: str | None = None, to_date: str | None = None,
+                   hotel_id: int | None = None,
+                   user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    require_roles(user, _REPORT_ROLES, "无权限查看经营报表")
+    hid = resolve_hotel_id(db, user, hotel_id)
+    frm, to = _range_params(from_date, to_date)
+    total_rooms = db.query(Room).filter(Room.hotel_id == hid).count()
+    agg = _aggregate_report(db, hid, frm, to)
+    return _build_trends(agg, total_rooms)
+
+
+@router.get("/reports/room-types")
+def reports_room_types(from_date: str | None = None, to_date: str | None = None,
+                       hotel_id: int | None = None,
+                       user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    require_roles(user, _REPORT_ROLES, "无权限查看经营报表")
+    hid = resolve_hotel_id(db, user, hotel_id)
+    frm, to = _range_params(from_date, to_date)
+    days = (to - frm).days + 1
+    agg = _aggregate_report(db, hid, frm, to)
+    return _build_room_types(db, hid, agg, days)
+
+
 @router.get("/reports/day")
 def reports_day(day: str, hotel_id: int | None = None,
+                limit: int = Query(200, ge=1, le=500),
                 user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     require_roles(user, _REPORT_ROLES, "无权限查看经营报表")
     hid = resolve_hotel_id(db, user, hotel_id)
@@ -261,7 +311,9 @@ def reports_day(day: str, hotel_id: int | None = None,
            .filter(OperationLog.hotel_id == hid,
                    OperationLog.created_at >= day_start,
                    OperationLog.created_at < day_end)
-           .order_by(OperationLog.created_at).all())
+           .order_by(OperationLog.created_at)
+           .limit(limit)
+           .all())
     operations = [{
         "time": o.created_at.strftime("%H:%M"),
         "action": o.action,
@@ -316,7 +368,7 @@ def dashboard(hotel_id: int | None = None,
     other_rev = agg["other_total"]
     revenue_today = money(room_rev + other_rev)
 
-    # 未结清账单（SQL 聚合一次性计算余额，消除历史全量 N+1 查询）
+    # 未结清账单（SQL 下推过滤：汇总只返回 1 行数字，卡片列表 LIMIT 3，不再把全部历史已结清订单拉入 Python）
     charge_sq = (
         db.query(FolioItem.reservation_id.label("rid"), sa_func.sum(FolioItem.amount).label("chg"))
         .filter(FolioItem.hotel_id == hid)
@@ -329,32 +381,51 @@ def dashboard(hotel_id: int | None = None,
         .group_by(Payment.reservation_id)
         .subquery()
     )
-    bal_rows = (
+    bal_expr = sa_func.coalesce(charge_sq.c.chg, 0) - sa_func.coalesce(pay_sq.c.paid, 0)
+    stat_row = (
         db.query(
-            Reservation,
-            (sa_func.coalesce(charge_sq.c.chg, 0) - sa_func.coalesce(pay_sq.c.paid, 0)).label("bal"),
+            sa_func.sum(sa_case((bal_expr >= 0.005, 1), else_=0)),
+            sa_func.sum(sa_case((bal_expr >= 0.005, bal_expr), else_=0)),
+            sa_func.sum(sa_case((bal_expr <= -0.005, 1), else_=0)),
+            sa_func.sum(sa_case((bal_expr <= -0.005, -bal_expr), else_=0)),
         )
+        .select_from(Reservation)
         .outerjoin(charge_sq, Reservation.id == charge_sq.c.rid)
         .outerjoin(pay_sq, Reservation.id == pay_sq.c.rid)
-        .filter(Reservation.hotel_id == hid, Reservation.status.in_(["checked_in", "checked_out"]))
+        .filter(
+            Reservation.hotel_id == hid,
+            Reservation.status.in_(["checked_in", "checked_out"]),
+            or_(bal_expr >= 0.005, bal_expr <= -0.005),
+        )
+        .one()
+    )
+    unpaid_count = int(stat_row[0] or 0)
+    unpaid_amount = money(stat_row[1] or 0)
+    refund_count = int(stat_row[2] or 0)
+    refund_amount = money(stat_row[3] or 0)
+
+    unpaid_top_rows = (
+        db.query(Reservation, bal_expr.label("bal"))
+        .outerjoin(charge_sq, Reservation.id == charge_sq.c.rid)
+        .outerjoin(pay_sq, Reservation.id == pay_sq.c.rid)
+        .filter(
+            Reservation.hotel_id == hid,
+            Reservation.status.in_(["checked_in", "checked_out"]),
+            bal_expr >= 0.005,
+        )
+        .order_by(bal_expr.desc(), Reservation.id.desc())
+        .limit(3)
         .all()
     )
-    unpaid: list[tuple[Reservation, float]] = []
-    refunds: list[tuple[Reservation, float]] = []
+    unpaid_top: list[Reservation] = []
     bal_map: dict[int, float] = {}
-    for r, raw_bal in bal_rows:
-        b = money(raw_bal or 0)
-        bal_map[r.id] = b
-        if b > 0:
-            unpaid.append((r, b))
-        elif b < 0:
-            refunds.append((r, money(-b)))
-    unpaid_amount = money(sum(b for _, b in unpaid))
-    refund_amount = money(sum(amt for _, amt in refunds))
+    for r, raw_bal in unpaid_top_rows:
+        unpaid_top.append(r)
+        bal_map[r.id] = money(raw_bal or 0)
 
     # 抵店列表（前 4 条）与离店列表（前 3 条）与未结清（前 3 条）：仅按需查关联 Guest 与余额
-    display_res = arrivals[:4] + departures[:3] + [r for r, _ in unpaid[:3]]
-    need_bal_ids = [r.id for r in display_res if r.id not in bal_map]
+    display_res = arrivals[:4] + departures[:3] + unpaid_top
+    need_bal_ids = list({r.id for r in display_res if r.id not in bal_map})
     if need_bal_ids:
         c_extra = dict(db.query(FolioItem.reservation_id, sa_func.sum(FolioItem.amount))
                        .filter(FolioItem.reservation_id.in_(need_bal_ids))
@@ -401,8 +472,8 @@ def dashboard(hotel_id: int | None = None,
         "arrivals": len(arrivals), "arrivals_ready": len(arrivals),
         "departures": departures_today_count,
         "overdue_departures": overdue_departures_count,
-        "unpaid_count": len(unpaid), "unpaid_amount": unpaid_amount,
-        "refund_count": len(refunds), "refund_amount": refund_amount,
+        "unpaid_count": unpaid_count, "unpaid_amount": unpaid_amount,
+        "refund_count": refund_count, "refund_amount": refund_amount,
         "pending_confirm": pending_count,
         "maintenance_count": maintenance,
         "revenue_today": revenue_today,
@@ -410,6 +481,6 @@ def dashboard(hotel_id: int | None = None,
         "revenue_other": other_rev,
         "arrival_items": arrival_items,
         "departure_items": departure_items,
-        "unpaid_items": [res_brief(r) for r, _ in unpaid[:3]],
+        "unpaid_items": [res_brief(r) for r in unpaid_top],
         "today_label": f"{today.month}月{today.day}日",
     }

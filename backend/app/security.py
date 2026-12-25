@@ -92,6 +92,30 @@ def mask_id_number(value: str) -> str:
     return f"{value[:3]}***{value[-4:]}"
 
 
+def hash_id_number(plain: str) -> str:
+    """完整证件号盲索引（HMAC-SHA256，大小写归一）：用于 O(log N) 查重与完整号精确搜索。"""
+    cleaned = (plain or "").strip().upper()
+    if not cleaned:
+        return ""
+    return hmac.new(
+        DATA_SECRET_KEY.encode(),
+        f"id_hash:{cleaned}".encode(),
+        hashlib.sha256,
+    ).hexdigest()
+
+
+def hash_id_last4(plain: str) -> str:
+    """证件号后 4 位盲索引（HMAC-SHA256，大小写归一）：长度 < 4 返回空串，支持按尾号 4 位走索引检索。"""
+    cleaned = (plain or "").strip().upper()
+    if len(cleaned) < 4:
+        return ""
+    return hmac.new(
+        DATA_SECRET_KEY.encode(),
+        f"id_last4:{cleaned[-4:]}".encode(),
+        hashlib.sha256,
+    ).hexdigest()
+
+
 def create_token(user_id: int, hotel_id: int | None, role: str, name: str, token_version: int = 0) -> str:
     payload = {
         "sub": str(user_id),

@@ -135,10 +135,10 @@ export default function MobileRooms() {
     queryFn: () => api.get<Channel[]>('/api/channels'),
   })
   const overtimeQuery = useQuery({
-    queryKey: ['hourly-overtime'],
+    queryKey: ['hourly-overtime', activeHotelId],
     queryFn: () => api.get<HourlyOvertimeItem[]>('/api/reservations/overtime'),
-    refetchInterval: 30_000,
-    staleTime: 0,
+    // 轮询统一由 MobileShell 负责，这里复用同一缓存键避免双定时器重复请求
+    staleTime: 15_000,
     enabled: !!activeHotelId,
   })
   const pms = usePayMethods()

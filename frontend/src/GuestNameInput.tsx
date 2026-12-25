@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { api, type Guest } from './api'
+import { useDebounce } from './ui'
 
 /**
- * 预订弹层的客人姓名输入：按姓名/手机号联想本店已有客户（GET /api/guests?q=），
- * 下拉展示手机号与备注，选中由父级带出姓名+手机号——后端 upsert_guest 按手机号
- * 复用档案，选中即与老档案联动。
+ * 预订弹层的客人姓名输入：按姓名/手机号联想本店已有客户（GET /api/guests?q=&limit=10），
+ * 250ms 防抖避免每次按键打后端；下拉展示手机号与备注，选中由父级带出姓名+手机号——
+ * 后端 upsert_guest 按手机号复用档案，选中即与老档案联动。
  */
 export function GuestNameInput({ value, onChange, onPick, placeholder }: {
   value: string
@@ -16,11 +17,12 @@ export function GuestNameInput({ value, onChange, onPick, placeholder }: {
   const [open, setOpen] = useState(false)
   const wrapRef = useRef<HTMLDivElement>(null)
   const kw = value.trim()
+  const debouncedKw = useDebounce(kw, 250)
 
   const search = useQuery({
-    queryKey: ['guest-search', kw],
-    enabled: open && kw.length >= 1,
-    queryFn: () => api.get<Guest[]>(`/api/guests?q=${encodeURIComponent(kw)}`),
+    queryKey: ['guest-search', debouncedKw],
+    enabled: open && debouncedKw.length >= 1,
+    queryFn: () => api.get<Guest[]>(`/api/guests?q=${encodeURIComponent(debouncedKw)}&limit=10`),
   })
 
   // 点击组件外部关闭下拉

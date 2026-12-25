@@ -4,7 +4,7 @@ import {
   CartesianGrid, Line, LineChart,
   ResponsiveContainer, Tooltip, XAxis, YAxis,
 } from 'recharts'
-import { api, fmtMoney, todayIso } from '../api'
+import { api, fmtMoney, todayIso, type ReportOverview } from '../api'
 import { DateRangeInput, DateRangePopover, useDateRangePicker } from '../datePicker'
 import { PageHead, Segmented, Spinner, useToast } from '../ui'
 
@@ -69,20 +69,13 @@ export default function Reports() {
     return { from: shiftDays(today, -29), to: today, label: '统计周期：近 30 天' }
   })()
 
-  const summary = useQuery({
-    queryKey: ['rep-summary', range.from, range.to],
-    queryFn: () => api.get<any>(`/api/reports/summary?from_date=${range.from}&to_date=${range.to}`),
+  const overview = useQuery({
+    queryKey: ['rep-overview', range.from, range.to],
+    queryFn: () => api.get<ReportOverview>(`/api/reports/overview?from_date=${range.from}&to_date=${range.to}`),
   })
-  const trends = useQuery({
-    queryKey: ['rep-trends', range.from, range.to],
-    queryFn: () => api.get<any[]>(`/api/reports/trends?from_date=${range.from}&to_date=${range.to}`),
-  })
-  const typeRows = useQuery({
-    queryKey: ['rep-types', range.from, range.to],
-    queryFn: () => api.get<any[]>(`/api/reports/room-types?from_date=${range.from}&to_date=${range.to}`),
-  })
-
-  const chartData = (trends.data ?? []).map(x => ({ ...x, label: x.date.slice(5) }))
+  const summaryData = overview.data?.summary
+  const chartData = (overview.data?.trends ?? []).map(x => ({ ...x, label: x.date.slice(5) }))
+  const typeRowsData = overview.data?.room_types ?? []
 
   return (
     <>
@@ -128,27 +121,27 @@ export default function Reports() {
         </div>
       )}
 
-      {summary.isLoading || !summary.data ? <Spinner /> : (
+      {overview.isLoading || !summaryData ? <Spinner /> : (
         <div className="stats">
           <div className="card stat">
             <div className="stat-label">平均入住率</div>
-            <div className="stat-value">{summary.data.occupancy}<span className="unit">%</span></div>
-            <div className="stat-sub">范围内 {summary.data.days} 天 · {summary.data.rooms} 间客房</div>
+            <div className="stat-value">{summaryData.occupancy}<span className="unit">%</span></div>
+            <div className="stat-sub">范围内 {summaryData.days} 天 · {summaryData.rooms} 间客房</div>
           </div>
           <div className="card stat">
             <div className="stat-label">平均房价 ADR</div>
-            <div className="stat-value">{fmtMoney(summary.data.adr)}</div>
-            <div className="stat-sub">已售间夜 {summary.data.days} 天统计</div>
+            <div className="stat-value">{fmtMoney(summaryData.adr)}</div>
+            <div className="stat-sub">已售间夜 {summaryData.days} 天统计</div>
           </div>
           <div className="card stat">
             <div className="stat-label">每间可售房收入 RevPAR</div>
-            <div className="stat-value">{fmtMoney(summary.data.revpar)}</div>
-            <div className="stat-sub">可售间夜 {summary.data.days * summary.data.rooms}</div>
+            <div className="stat-value">{fmtMoney(summaryData.revpar)}</div>
+            <div className="stat-sub">可售间夜 {summaryData.days * summaryData.rooms}</div>
           </div>
           <div className="card stat">
             <div className="stat-label">期内总营收</div>
-            <div className="stat-value">{fmtMoney(summary.data.revenue_total)}</div>
-            <div className="stat-sub">房费 {fmtMoney(summary.data.revenue_room)} · 其他 {fmtMoney(summary.data.revenue_other)}</div>
+            <div className="stat-value">{fmtMoney(summaryData.revenue_total)}</div>
+            <div className="stat-sub">房费 {fmtMoney(summaryData.revenue_room)} · 其他 {fmtMoney(summaryData.revenue_other)}</div>
           </div>
         </div>
       )}
@@ -251,7 +244,7 @@ export default function Reports() {
               <tr><th>房型</th><th className="num">间数</th><th className="num">入住率</th><th className="num">平均房价</th><th className="num">营收</th></tr>
             </thead>
             <tbody>
-              {(typeRows.data ?? []).map(t => (
+              {typeRowsData.map(t => (
                 <tr key={t.room_type_id}>
                   <td data-label="房型" className="strong">{t.name}</td>
                   <td className="num" data-label="间数">{t.rooms}</td>

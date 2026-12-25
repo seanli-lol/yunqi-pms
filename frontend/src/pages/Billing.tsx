@@ -1,14 +1,20 @@
 import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ChevronRight } from 'lucide-react'
-import { api, fmtMoney, md, moneyInputText, payMethodLabel, round2, usePayMethods, type Reservation } from '../api'
-import { Badge, Dialog, Drawer, Field, PageHead, Spinner, useToast } from '../ui'
+import { api, fmtMoney, md, moneyInputText, payMethodLabel, round2, usePayMethods, type BillingResponse, type Reservation } from '../api'
+import { Badge, Dialog, Drawer, Field, PageHead, Pagination, Segmented, Spinner, useDebounce, useToast } from '../ui'
 
 type StatModalKind = 'inhouse' | 'unpaid' | null
+type BillingTab = 'active' | 'inhouse' | 'unpaid' | 'overpaid' | 'all'
+const PAGE_SIZE = 50
 
 export default function Billing() {
   const toast = useToast()
   const qc = useQueryClient()
+  const [tab, setTab] = useState<BillingTab>('active')
+  const [q, setQ] = useState('')
+  const debouncedQ = useDebounce(q.trim(), 300)
+  const [page, setPage] = useState(1)
   const [detail, setDetail] = useState<Reservation | null>(null)
   const [statModal, setStatModal] = useState<StatModalKind>(null)
   // 统一收款弹层目标：可从账单抽屉或「在住挂账 / 未结清账单」弹框内发起
@@ -23,6 +29,8 @@ export default function Billing() {
     if (codes.length && !codes.includes(method)) setMethod(codes[0])
   }, [pms.data, method])
 
+  useEffect(() => { setPage(1) }, [tab, debouncedQ])
+
   const openPayDialog = (res: Reservation, amount: number) => {
     setPayTarget({ res, defaultAmount: amount })
     setPayAmount(amount > 0 ? String(round2(amount)) : '')
@@ -30,12 +38,21 @@ export default function Billing() {
   }
 
   const list = useQuery({
-    queryKey: ['billing-list'],
-    queryFn: () => api.get<Reservation[]>('/api/reservations?status=checked_in')
-      .then(async (inhouse: Reservation[]) => {
-        const out = await api.get<Reservation[]>('/api/reservations?status=checked_out')
-        return [...inhouse, ...out]
-      }),
+    queryKey: ['billing-list', tab, debouncedQ, page],
+    queryFn: () => {
+      const p = new URLSearchParams({
+        tab,
+        limit: String(PAGE_SIZE),
+        offset: String((page - 1) * PAGE_SIZE),
+      })
+      if (debouncedQ) p.set('q', debouncedQ)
+      return api.get<BillingResponse>(`/api/reservations/billing?${p.toString()}`)
+    },
+  })
+  const modalQuery = useQuery({
+    queryKey: ['billing-modal', statModal],
+    enabled: statModal !== null,
+    queryFn: () => api.get<BillingResponse>(`/api/reservations/billing?tab=${statModal}&limit=200&offset=0`),
   })
   const folio = useQuery({
     queryKey: ['folio', detail?.id],
@@ -45,10 +62,12 @@ export default function Billing() {
 
   const invalidate = () => {
     qc.invalidateQueries({ queryKey: ['billing-list'] })
+    qc.invalidateQueries({ queryKey: ['billing-modal'] })
     qc.invalidateQueries({ queryKey: ['folio'] })
     qc.invalidateQueries({ queryKey: ['dashboard'] })
     qc.invalidateQueries({ queryKey: ['board'] })
     qc.invalidateQueries({ queryKey: ['reservations'] })
+    qc.invalidateQueries({ queryKey: ['reservation-status-counts'] })
   }
 
   const payMut = useMutation({
@@ -58,22 +77,18 @@ export default function Billing() {
     onError: (e: any) => toast(e.message ?? '收款失败'),
   })
 
-  const rows = list.data ?? []
-  const unpaid = rows
-    .filter(r => r.balance_due > 0)
-    .sort((a, b) => b.balance_due - a.balance_due || (a.room_number ?? '').localeCompare(b.room_number ?? ''))
-  const unpaidAmount = round2(unpaid.reduce((s, r) => s + r.balance_due, 0))
-  const overpaid = rows
-    .filter(r => (r.refund_due ?? 0) > 0)
-    .sort((a, b) => (b.refund_due ?? 0) - (a.refund_due ?? 0) || (a.room_number ?? '').localeCompare(b.room_number ?? ''))
-  const overpaidAmount = round2(overpaid.reduce((s, r) => s + (r.refund_due ?? 0), 0))
-  const inhouse = rows
-    .filter(r => r.status === 'checked_in')
-    .sort((a, b) => b.balance_due - a.balance_due || (a.room_number ?? '').localeCompare(b.room_number ?? ''))
-  const inhouseUnpaid = inhouse.filter(r => r.balance_due > 0)
-  const inhouseUnpaidAmount = round2(inhouseUnpaid.reduce((s, r) => s + r.balance_due, 0))
+  const rows = list.data?.items ?? []
+  const total = list.data?.total ?? 0
+  const sum = list.data?.summary
+  const inhouseCount = sum?.inhouse_count ?? 0
+  const inhouseUnpaidCount = sum?.inhouse_unpaid_count ?? 0
+  const inhouseUnpaidAmount = sum?.inhouse_unpaid_amount ?? 0
+  const unpaidCount = sum?.unpaid_count ?? 0
+  const unpaidAmount = sum?.unpaid_amount ?? 0
+  const overpaidCount = sum?.overpaid_count ?? 0
+  const overpaidAmount = sum?.overpaid_amount ?? 0
 
-  const modalRows = statModal === 'inhouse' ? inhouse : statModal === 'unpaid' ? unpaid : []
+  const modalRows = modalQuery.data?.items ?? []
   const modalDueTotal = statModal === 'inhouse' ? inhouseUnpaidAmount : unpaidAmount
   const payNum = round2(Number(payAmount) || 0)
 
@@ -81,7 +96,7 @@ export default function Billing() {
     <>
       <PageHead
         title="账务"
-        desc={`未结清 ${unpaid.length} 笔 · 应收 ${fmtMoney(unpaidAmount)}${overpaid.length > 0 ? ` · 待退款 ${overpaid.length} 笔（${fmtMoney(overpaidAmount)}）` : ''}`}
+        desc={`未结清 ${unpaidCount} 笔 · 应收 ${fmtMoney(unpaidAmount)}${overpaidCount > 0 ? ` · 待退款 ${overpaidCount} 笔（${fmtMoney(overpaidAmount)}）` : ''}`}
       />
 
       <div className="stats stats-2">
@@ -90,9 +105,9 @@ export default function Billing() {
             <span className="stat-label">在住挂账</span>
             <span className="stat-more">查看明细 <ChevronRight size={14} aria-hidden="true" /></span>
           </div>
-          <div className="stat-value">{inhouse.length}<span className="unit">间</span></div>
+          <div className="stat-value">{inhouseCount}<span className="unit">间</span></div>
           <div className="stat-sub">
-            {inhouseUnpaid.length > 0
+            {inhouseUnpaidCount > 0
               ? <>待结 <b className="down">{fmtMoney(inhouseUnpaidAmount)}</b></>
               : '已全部结清'}
           </div>
@@ -102,15 +117,38 @@ export default function Billing() {
             <span className="stat-label">未结清账单</span>
             <span className="stat-more">查看明细 <ChevronRight size={14} aria-hidden="true" /></span>
           </div>
-          <div className="stat-value" style={{ color: unpaid.length ? 'var(--danger-deep)' : undefined }}>{unpaid.length}<span className="unit">笔</span></div>
+          <div className="stat-value" style={{ color: unpaidCount ? 'var(--danger-deep)' : undefined }}>{unpaidCount}<span className="unit">笔</span></div>
           <div className="stat-sub">
             应收 <b className="down">{fmtMoney(unpaidAmount)}</b>
-            {overpaid.length > 0 && <> · 待退款 <b style={{ color: 'var(--purple-deep, var(--accent))' }}>{overpaid.length} 笔 {fmtMoney(overpaidAmount)}</b></>}
+            {overpaidCount > 0 && <> · 待退款 <b style={{ color: 'var(--purple-deep, var(--accent))' }}>{overpaidCount} 笔 {fmtMoney(overpaidAmount)}</b></>}
           </div>
         </button>
       </div>
 
-      <div className="card mt-24">
+      <div className="filter-bar mt-24">
+        <div className="search">
+          <input
+            className="input"
+            type="search"
+            placeholder="搜索客人、手机号、房号或预订号"
+            value={q}
+            onChange={e => setQ(e.target.value)}
+          />
+        </div>
+        <Segmented<BillingTab>
+          value={tab}
+          options={[
+            { key: 'active', label: '在住 / 未结' },
+            { key: 'inhouse', label: `在住 · ${inhouseCount}` },
+            { key: 'unpaid', label: `未结清 · ${unpaidCount}` },
+            ...(overpaidCount > 0 ? [{ key: 'overpaid' as const, label: `待退款 · ${overpaidCount}` }] : []),
+            { key: 'all', label: '全部历史' },
+          ]}
+          onChange={setTab}
+        />
+      </div>
+
+      <div className="card">
         <div className="table-wrap">
           <table className="table">
             <thead>
@@ -154,6 +192,7 @@ export default function Billing() {
             </tbody>
           </table>
         </div>
+        <Pagination page={page} pageSize={PAGE_SIZE} total={total} onChange={setPage} />
       </div>
 
       {/* 在住挂账 / 未结清账单 汇总弹框 */}
@@ -163,8 +202,8 @@ export default function Billing() {
         wide
         title={statModal === 'inhouse' ? '在住挂账明细' : '未结清账单明细'}
         sub={statModal === 'inhouse'
-          ? `共 ${inhouse.length} 间在住 · 未结 ${inhouseUnpaid.length} 笔 · 待结合计 ${fmtMoney(inhouseUnpaidAmount)}`
-          : `共 ${unpaid.length} 笔未结清 · 应收合计 ${fmtMoney(unpaidAmount)}`}
+          ? `共 ${inhouseCount} 间在住 · 未结 ${inhouseUnpaidCount} 笔 · 待结合计 ${fmtMoney(inhouseUnpaidAmount)}`
+          : `共 ${unpaidCount} 笔未结清 · 应收合计 ${fmtMoney(unpaidAmount)}`}
         foot={
           <>
             <span className="bill-modal-sum">
@@ -176,7 +215,7 @@ export default function Billing() {
           </>
         }
       >
-        {list.isLoading ? <Spinner /> : modalRows.length === 0 ? (
+        {modalQuery.isLoading ? <Spinner /> : modalRows.length === 0 ? (
           <div className="empty" style={{ padding: '28px 0' }}>
             {statModal === 'inhouse' ? '当前无在住挂账' : '所有账单均已结清 ✓'}
           </div>

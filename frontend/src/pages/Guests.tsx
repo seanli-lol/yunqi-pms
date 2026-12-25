@@ -1,20 +1,33 @@
 import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api, fmtMoney, md, type Guest } from '../api'
-import { Dialog, Drawer, Field, PageHead, Spinner, useToast } from '../ui'
+import { Dialog, Drawer, Field, PageHead, Pagination, Spinner, useDebounce, useToast } from '../ui'
+
+const PAGE_SIZE = 50
 
 export default function Guests() {
   const toast = useToast()
   const qc = useQueryClient()
   const [q, setQ] = useState('')
+  const debouncedQ = useDebounce(q.trim(), 300)
+  const [page, setPage] = useState(1)
   const [detail, setDetail] = useState<Guest | null>(null)
   const [addOpen, setAddOpen] = useState(false)
   /** 档案编辑（抽屉「编辑档案」弹层：姓名/手机号/证件号/备注一次保存） */
   const [editFor, setEditFor] = useState<Guest | null>(null)
 
+  useEffect(() => { setPage(1) }, [debouncedQ])
+
   const list = useQuery({
-    queryKey: ['guests', q],
-    queryFn: () => api.get<Guest[]>(`/api/guests?q=${encodeURIComponent(q)}`),
+    queryKey: ['guests', debouncedQ, page],
+    queryFn: () => {
+      const p = new URLSearchParams({
+        limit: String(PAGE_SIZE),
+        offset: String((page - 1) * PAGE_SIZE),
+      })
+      if (debouncedQ) p.set('q', debouncedQ)
+      return api.getPage<Guest>(`/api/guests?${p.toString()}`)
+    },
   })
   const detailQ = useQuery({
     queryKey: ['guest', detail?.id],
@@ -40,17 +53,20 @@ export default function Guests() {
     onError: (e: any) => toast(e.message ?? '保存失败'),
   })
 
+  const rows = list.data?.items ?? []
+  const total = list.data?.total ?? 0
+
   return (
     <>
       <PageHead
         title="客户档案"
-        desc={`共 ${list.data?.length ?? 0} 位住客`}
+        desc={`共 ${total} 位住客`}
         actions={<button className="btn btn-primary" onClick={() => setAddOpen(true)}>添加客户</button>}
       />
 
       <div className="filter-bar">
         <div className="search">
-          <input className="input" type="search" placeholder="搜索姓名、手机号或证件号" value={q} onChange={e => setQ(e.target.value)} />
+          <input className="input" type="search" placeholder="搜索姓名、手机号、完整证件号或后4位" value={q} onChange={e => setQ(e.target.value)} />
         </div>
       </div>
 
@@ -64,7 +80,7 @@ export default function Guests() {
                 <tr><th>客人名称</th><th>电话</th><th>证件号</th><th>备注</th><th className="num">历史入住</th><th className="num">累计消费</th><th>最近入住</th><th>操作</th></tr>
               </thead>
               <tbody>
-                {(list.data ?? []).map(g => (
+                {rows.map(g => (
                   <tr key={g.id}>
                     <td data-label="客人名称">
                       <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
@@ -85,10 +101,11 @@ export default function Guests() {
                     <td className="no-label"><button className="btn btn-quiet btn-sm" onClick={() => setDetail(g)}>查看档案</button></td>
                   </tr>
                 ))}
-                {(list.data ?? []).length === 0 && <tr><td colSpan={8} className="muted" style={{ textAlign: 'center', padding: 32 }}>暂无客户</td></tr>}
+                {rows.length === 0 && <tr><td colSpan={8} className="muted" style={{ textAlign: 'center', padding: 32 }}>暂无客户</td></tr>}
               </tbody>
             </table>
           </div>
+          <Pagination page={page} pageSize={PAGE_SIZE} total={total} onChange={setPage} />
         </div>
       )}
 

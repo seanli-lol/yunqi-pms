@@ -1,6 +1,6 @@
 """酒店与员工管理：多店隔离的入口"""
-from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import or_
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from sqlalchemy import func as sa_func, or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -57,18 +57,31 @@ def list_hotels(user: User = Depends(get_current_user), db: Session = Depends(ge
         # 员工看主店 + 绑定集合内的酒店（多店员工登录后顶栏切换）
         q = q.filter(Hotel.id.in_(_bound_ids(db, user)))
     hotels = q.order_by(Hotel.id).all()
-    out = []
-    for h in hotels:
-        bound_uids = {r[0] for r in db.query(UserHotel.user_id).filter(UserHotel.hotel_id == h.id).all()}
-        primary_uids = {r[0] for r in db.query(User.id).filter(User.hotel_id == h.id).all()}
-        out.append(HotelOut(
+    if not hotels:
+        return []
+    hids = [h.id for h in hotels]
+    room_counts = dict(
+        db.query(Room.hotel_id, sa_func.count(Room.id))
+        .filter(Room.hotel_id.in_(hids))
+        .group_by(Room.hotel_id)
+        .all()
+    )
+    staff_by_hotel: dict[int, set[int]] = {hid: set() for hid in hids}
+    for hid, uid in db.query(UserHotel.hotel_id, UserHotel.user_id).filter(UserHotel.hotel_id.in_(hids)).all():
+        staff_by_hotel[hid].add(uid)
+    for hid, uid in db.query(User.hotel_id, User.id).filter(User.hotel_id.in_(hids)).all():
+        if hid is not None:
+            staff_by_hotel[hid].add(uid)
+    return [
+        HotelOut(
             id=h.id, name=h.name, city=h.city, address=h.address,
             contact_name=h.contact_name, is_active=h.is_active,
-            room_count=db.query(Room).filter(Room.hotel_id == h.id).count(),
-            staff_count=len(bound_uids | primary_uids),
+            room_count=int(room_counts.get(h.id, 0)),
+            staff_count=len(staff_by_hotel.get(h.id, ())),
             status="营业中" if h.is_active else "筹备中",
-        ))
-    return out
+        )
+        for h in hotels
+    ]
 
 
 @router.post("/hotels", response_model=HotelOut)
@@ -129,7 +142,14 @@ def patch_hotel(hotel_id: int, body: HotelPatch, user: User = Depends(get_curren
 
 
 @router.get("/users", response_model=list[UserOut])
-def list_users(hotel_id: int | None = None, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+def list_users(
+    response: Response,
+    hotel_id: int | None = None,
+    limit: int = Query(100, ge=1, le=500),
+    offset: int = Query(0, ge=0),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
     require_roles(user, _ADMIN_ROLES, "仅管理员可查看员工列表")
     q = db.query(User)
     if user.role == "platform_admin":
@@ -144,8 +164,49 @@ def list_users(hotel_id: int | None = None, user: User = Depends(get_current_use
             bound = [hotel_id]
         sub = db.query(UserHotel.user_id).filter(UserHotel.hotel_id.in_(bound))
         q = q.filter(or_(User.hotel_id.in_(bound), User.id.in_(sub)))
-    users = q.order_by(User.id).all()
-    return [_user_out(db, u) for u in users]
+    total = q.count()
+    response.headers["X-Total-Count"] = str(total)
+    q = q.order_by(User.id)
+    if offset:
+        q = q.offset(offset)
+    users = q.limit(limit).all()
+    if not users:
+        return []
+
+    # 批量预加载绑定酒店与酒店名称，消除 3N+1 查询
+    uids = [u.id for u in users]
+    uh_by_user: dict[int, list[int]] = {}
+    for uid, hid in db.query(UserHotel.user_id, UserHotel.hotel_id).filter(UserHotel.user_id.in_(uids)).all():
+        uh_by_user.setdefault(uid, []).append(hid)
+    all_hids: set[int] = set()
+    for u in users:
+        if u.hotel_id is not None:
+            all_hids.add(u.hotel_id)
+        all_hids.update(uh_by_user.get(u.id, ()))
+    h_names = (
+        {h.id: h.name for h in db.query(Hotel.id, Hotel.name).filter(Hotel.id.in_(all_hids)).all()}
+        if all_hids else {}
+    )
+
+    out: list[UserOut] = []
+    for u in users:
+        if u.role == "platform_admin":
+            bound_list: list[int] = []
+        else:
+            bound_list = []
+            if u.hotel_id is not None:
+                bound_list.append(u.hotel_id)
+            for hid in uh_by_user.get(u.id, ()):
+                if hid not in bound_list:
+                    bound_list.append(hid)
+        out.append(UserOut(
+            id=u.id, name=u.name, username=u.username, role=u.role,
+            role_label=ROLE_LABELS.get(u.role, u.role),
+            hotel_id=u.hotel_id, hotel_name=h_names.get(u.hotel_id) if u.hotel_id else None,
+            hotels=[{"id": hid, "name": h_names[hid]} for hid in bound_list if hid in h_names],
+            is_active=u.is_active, last_login_at=u.last_login_at,
+        ))
+    return out
 
 
 @router.post("/users", response_model=UserOut)

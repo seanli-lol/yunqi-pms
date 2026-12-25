@@ -1338,12 +1338,13 @@ def test_pii_field_encryption_and_masking():
     assert decrypt_field(g2.id_number) == "330106199001011234"
     db.close()
 
-    # API 仍返回明文（客户页明文口径不变）；q 按证件片段搜索照常可用（解密后内存过滤）
+    # API 仍返回明文（客户页明文口径不变）；q 支持完整证件号与后 4 位盲索引搜索（不扫全表解密）
     r = client.get(f"/api/guests/{gid}", headers=tok)
     assert r.status_code == 200 and r.json()["id_number"] == "330106199001011234"
-    r = client.get("/api/guests", params={"q": "199001011234"}, headers=tok)
-    assert r.status_code == 200
-    assert any(x["id"] == gid for x in r.json())
+    r_full = client.get("/api/guests", params={"q": "330106199001011234"}, headers=tok)
+    assert r_full.status_code == 200 and any(x["id"] == gid for x in r_full.json())
+    r_last4 = client.get("/api/guests", params={"q": "1234"}, headers=tok)
+    assert r_last4.status_code == 200 and any(x["id"] == gid for x in r_last4.json())
 
     # 同店撞证件号 → 400（内存解密查重）
     r = client.post("/api/guests", headers=tok, json={
@@ -2920,4 +2921,118 @@ def test_rooms_board_hover_summary_fields():
     blk_hk = _find_block(hk_h)
     assert blk_hk is not None
     assert blk_hk["guest_phone"] == ""
+
+
+def test_performance_pagination_aggregates_and_cleanup():
+    """性能改造回归：
+    - GET /api/reservations 默认分页上限 50 + /status-counts + /billing SQL 下推汇总与分页
+    - GET /api/guests 盲索引（完整 + 后4位）与 SQL 分页 + backfill_guest_id_hashes 幂等
+    - GET /api/reports/overview 与独立三接口数值严格一致
+    - GET /api/users 分页 + X-Total-Count + 批量预加载
+    - CORS expose_headers 暴露 X-Total-Count
+    - refresh_tokens 登录/续期顺手清理过期与超 24h 吊销旧记录
+    """
+    from datetime import date, datetime, timedelta
+    from app.db import SessionLocal, backfill_guest_id_hashes
+    from app.models import Guest, RefreshToken, User
+    from app.routers.auth import _login_attempts
+    from app.security import hash_token
+
+    _login_attempts.clear()
+    staff_h = _headers(_login("zhouqi")["token"])
+    admin_h = _headers(_login("admin")["token"])
+
+    # 1) /api/reservations 默认 limit=50 与 X-Total-Count + CORS 暴露头
+    r_list = client.get("/api/reservations", headers={**staff_h, "Origin": "http://localhost:5173"})
+    assert r_list.status_code == 200
+    assert len(r_list.json()) <= 50
+    total_res = int(r_list.headers["X-Total-Count"])
+    assert total_res >= len(r_list.json())
+    assert "X-Total-Count" in r_list.headers.get("access-control-expose-headers", "")
+
+    # 2) /api/reservations/status-counts 与 X-Total-Count 严格一致
+    r_sc = client.get("/api/reservations/status-counts", headers=staff_h)
+    assert r_sc.status_code == 200
+    sc = r_sc.json()
+    assert sc["all"] == total_res
+    assert sum(sc[k] for k in ("pending", "confirmed", "checked_in", "checked_out", "no_show", "cancelled")) == sc["all"]
+
+    # 3) /api/reservations/billing 各 tab 过滤与 summary 一致
+    r_bill_active = client.get("/api/reservations/billing?tab=active&limit=10&offset=0", headers=staff_h)
+    assert r_bill_active.status_code == 200
+    b_active = r_bill_active.json()
+    assert "summary" in b_active and "items" in b_active and "total" in b_active
+    assert int(r_bill_active.headers["X-Total-Count"]) == b_active["total"]
+    assert len(b_active["items"]) <= 10
+    r_bill_unpaid = client.get("/api/reservations/billing?tab=unpaid&limit=50", headers=staff_h)
+    assert r_bill_unpaid.status_code == 200
+    b_unpaid = r_bill_unpaid.json()
+    assert b_unpaid["total"] == b_active["summary"]["unpaid_count"]
+    assert all(x["balance_due"] > 0 for x in b_unpaid["items"])
+    r_bill_bad = client.get("/api/reservations/billing?tab=invalid", headers=staff_h)
+    assert r_bill_bad.status_code == 400
+
+    # 4) /api/guests 盲索引回填 + 大小写不敏感完整/尾4位匹配 + SQL 分页
+    r_cg = client.post("/api/guests", headers=staff_h, json={
+        "name": "盲索引测试客", "phone": "13911112222", "id_number": "11010119910101987x",
+    })
+    assert r_cg.status_code == 200, r_cg.text
+    gid = r_cg.json()["id"]
+    db = SessionLocal()
+    g_row = db.get(Guest, gid)
+    assert g_row.id_number_hash and g_row.id_number_last4_hash
+    # 清空哈希验证幂等回填
+    g_row.id_number_hash = ""
+    g_row.id_number_last4_hash = ""
+    db.commit()
+    backfill_guest_id_hashes(db)
+    db.expire_all()
+    g_row = db.get(Guest, gid)
+    assert g_row.id_number_hash and g_row.id_number_last4_hash
+    db.close()
+
+    r_g_full = client.get("/api/guests", params={"q": "11010119910101987X"}, headers=staff_h)
+    assert r_g_full.status_code == 200 and any(x["id"] == gid for x in r_g_full.json())
+    r_g_last4 = client.get("/api/guests", params={"q": "987X"}, headers=staff_h)
+    assert r_g_last4.status_code == 200 and any(x["id"] == gid for x in r_g_last4.json())
+
+    # 5) /api/reports/overview 与 /summary + /trends + /room-types 完全一致
+    today = date.today()
+    frm = (today - timedelta(days=6)).isoformat()
+    to = today.isoformat()
+    ov = client.get(f"/api/reports/overview?from_date={frm}&to_date={to}", headers=staff_h).json()
+    sm = client.get(f"/api/reports/summary?from_date={frm}&to_date={to}", headers=staff_h).json()
+    tr = client.get(f"/api/reports/trends?from_date={frm}&to_date={to}", headers=staff_h).json()
+    rt = client.get(f"/api/reports/room-types?from_date={frm}&to_date={to}", headers=staff_h).json()
+    assert ov["summary"] == sm
+    assert ov["trends"] == tr
+    assert ov["room_types"] == rt
+
+    # 6) /api/users 分页 + /api/hotels + /api/room-types 批量查询正常
+    r_users = client.get("/api/users?limit=2&offset=0", headers=admin_h)
+    assert r_users.status_code == 200
+    assert len(r_users.json()) <= 2
+    assert int(r_users.headers["X-Total-Count"]) >= len(r_users.json())
+    assert client.get("/api/hotels", headers=admin_h).status_code == 200
+    assert client.get("/api/room-types", headers=staff_h).status_code == 200
+
+    # 7) refresh_tokens 过期/超 24h 吊销记录在登录时自动清理
+    db = SessionLocal()
+    u = db.query(User).filter(User.username == "zhouqi").first()
+    expired_hash = hash_token("stale-expired-token-for-test")
+    old_revoked_hash = hash_token("stale-revoked-token-for-test")
+    db.add(RefreshToken(user_id=u.id, token_hash=expired_hash,
+                        expires_at=datetime.now() - timedelta(minutes=1)))
+    db.add(RefreshToken(user_id=u.id, token_hash=old_revoked_hash,
+                        expires_at=datetime.now() + timedelta(days=5),
+                        revoked_at=datetime.now() - timedelta(hours=25)))
+    db.commit()
+    db.close()
+
+    _login("zhouqi")
+    db = SessionLocal()
+    assert db.query(RefreshToken).filter(RefreshToken.token_hash == expired_hash).first() is None
+    assert db.query(RefreshToken).filter(RefreshToken.token_hash == old_revoked_hash).first() is None
+    db.close()
+
 

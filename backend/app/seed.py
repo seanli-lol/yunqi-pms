@@ -8,7 +8,7 @@ from app import config
 from app.deps import fmt_money, money
 from app.models import (Channel, FolioItem, Guest, Hotel, HourlyRate,
                         OperationLog, Payment, Reservation, Room, RoomType, User, UserHotel)
-from app.security import encrypt_field, hash_password
+from app.security import encrypt_field, hash_id_last4, hash_id_number, hash_password
 
 
 def _d(offset: int) -> date:
@@ -193,7 +193,12 @@ def ensure_seed(db: Session) -> None:
         # 落库即静态加密（security.encrypt_field），库泄露不可读
         id_no = (f"330106{1955 + (i % 40):04d}{(i % 12) + 1:02d}"
                  f"{(i % 28) + 1:02d}{i % 900 + 100:03d}{i % 10}")
-        g = Guest(hotel_id=hx.id, name=name, phone=phone, id_number=encrypt_field(id_no))
+        g = Guest(
+            hotel_id=hx.id, name=name, phone=phone,
+            id_number=encrypt_field(id_no),
+            id_number_hash=hash_id_number(id_no),
+            id_number_last4_hash=hash_id_last4(id_no),
+        )
         g.vip_level = vip
         db.add(g)
         db.flush()

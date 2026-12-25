@@ -26,16 +26,16 @@ export default function MobileShell() {
     enabled: canSwitch,
   })
   const dash = useQuery({
-    queryKey: ['dashboard'],
+    queryKey: ['dashboard', activeHotelId],
     queryFn: () => api.get<DashData>('/api/dashboard'),
     enabled: !!activeHotelId,
     staleTime: 30_000,
   })
   const overtime = useQuery({
-    queryKey: ['hourly-overtime'],
+    queryKey: ['hourly-overtime', activeHotelId],
     queryFn: () => api.get<HourlyOvertimeItem[]>('/api/reservations/overtime'),
     refetchInterval: 30_000,
-    staleTime: 0,
+    staleTime: 15_000,
     enabled: !!activeHotelId,
   })
 

@@ -187,10 +187,10 @@ function DesktopAppShell() {
     queryFn: () => api.get<Hotel[]>('/api/hotels'),
     enabled: canSwitch,
   })
-  // 导航待办计数：与仪表盘共用 ['dashboard'] 缓存。
+  // 导航待办计数：与仪表盘共用 ['dashboard', activeHotelId] 缓存，避免同页重复请求。
   // 超级管理员首次登录尚未选店时没有业务上下文（后端 400），先挡掉。
   const dash = useQuery({
-    queryKey: ['dashboard'],
+    queryKey: ['dashboard', activeHotelId],
     queryFn: () => api.get<DashData>('/api/dashboard'),
     enabled: !!activeHotelId,
     staleTime: 30_000,
