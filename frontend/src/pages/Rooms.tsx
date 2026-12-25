@@ -1312,20 +1312,10 @@ function DesktopRooms() {
         </div>
       </div>
       </div>
-          <p className="hint mt-16 cal-legend">
-            图例：<Badge color="blue">在住</Badge> <Badge color="orange">未来抵店</Badge> · <Badge color="red">欠</Badge> 未结清 · <Badge color="purple">超</Badge> 多收待退 · 灰块 = 已离店（离店日格子只压左 1/3，空白即可售）· 右上角<b style={{ color: 'var(--text-primary)' }}>钟表</b> = 钟点房（第二行「渠道 · 时长」）· <b style={{ color: 'var(--danger-deep)' }}>红块 + 闹钟</b> = 钟点房已到时 · 格角<b style={{ color: 'var(--text-primary)' }}>退房图标</b> = 当日退房（点按看明细）· 方块左缘竖条颜色 = 预订来源
-          </p>
         </div>
       ) : (
         /* ---------- 单日网格 ---------- */
         <div>
-          <div className="filter-bar">
-            <div className="legend">
-              <span><i className="lg-clean" />空净 · 可售</span>
-              <span><i className="lg-dirty" />空脏 · 待清洁</span>
-              <span><i className="lg-occupied" />在住</span>
-            </div>
-          </div>
           <div className="board">
             {bd.groups.map(g => {
               const byFloor = new Map<number, BoardRoom[]>()
@@ -1438,10 +1428,6 @@ function DesktopRooms() {
           <>
             <div className="info-row"><span>房型</span><span>{vacantRoom.room_type_name}</span></div>
             <div className="info-row"><span>基准价</span><span>{fmtMoney(vacantRoom.base_price)} / 晚</span></div>
-            <div className="info-row">
-              <span>说明</span>
-              <span>{vacantRoom.status === 'maintenance' ? '维修完成后点「完成维修」即可恢复可售' : vacantRoom.status === 'vacant_dirty' ? '该房可先预订，也可直接入住（记脏房入住）；整理后点「设为净房」' : '空净房可直接预订或办理入住'}</span>
-            </div>
           </>
         )}
       </Drawer>
@@ -1659,7 +1645,7 @@ function DesktopRooms() {
               <div className="kv"><span>订单号</span><b>{detailR.code}</b></div>
               {detailR.notes && <div className="kv"><span>备注</span><span>{detailR.notes}</span></div>}
               {(detailR.status === 'pending' || detailR.status === 'confirmed') && detailR.check_in > todayIso() && (
-                <div className="kv"><span>到店提示</span><span className="warn">未来抵店 · 当前仅可预订，{md(detailR.check_in)} 当天方可办理入住</span></div>
+                <div className="kv"><span>到店提示</span><span className="warn">{md(detailR.check_in)} 当天方可办理入住</span></div>
               )}
               {detailR.status === 'checked_out' && (
                 <div className="kv"><span>房态</span><span>{ROOM_STATUS_LABEL[detailR.room_status ?? ''] ?? '—'}</span></div>
@@ -1922,7 +1908,7 @@ function DesktopRooms() {
           </div>
           <div className="chain-foot">
             <span className="m">
-              共 {fmtMoney(chain.parts.reduce((s, d) => s + d.items_total, 0))} · 点任意一笔单独调整
+              共 {fmtMoney(chain.parts.reduce((s, d) => s + d.items_total, 0))}
             </span>
             {chain.parts.every(d => d.status === 'pending' || d.status === 'confirmed' || d.status === 'checked_in') ? (
               <button
@@ -2443,7 +2429,7 @@ function EditDrawer({ res, channels, busy, onClose, onConfirm }: {
         )}
         <Field
           label="房价总额（整单，元）"
-          hint={`折合 ${fmtMoney(unitPrice)}/${unitLabel}（${units} ${unitLabel}）· 最终应收 ${fmtMoney(finalTotal)}${res.room_charge_total != null && Math.abs(res.room_charge_total - round2(res.rate * units)) > 0.005 ? ' · 本单分段计价，改总额会把各段房费合并为按此额度整段重算' : ''}。`}
+          hint={`折合 ${fmtMoney(unitPrice)}/${unitLabel}${res.room_charge_total != null && Math.abs(res.room_charge_total - round2(res.rate * units)) > 0.005 ? ' · 修改将重算分段房费' : ''}`}
         >
           <input
             className="input" inputMode="decimal" value={totalText}
@@ -2468,11 +2454,13 @@ function EditDrawer({ res, channels, busy, onClose, onConfirm }: {
       <div className="info-row"><span>当前已收</span><span>{folio ? fmtMoney(curPaid) : '读取中…'}</span></div>
       <Field
         label="已收总额（整单，元）"
-        hint={folio
-          ? (paidEmpty
-            ? '请输入已收总额（如确需清零请明确输入 0）。'
-            : `较当前 ${paidDiff >= 0 ? '+' : '−'}${fmtMoney(Math.abs(paidDiff))} · 保存后余额 = 应收 − 已收总额。`)
-          : '读取中…'}
+        hint={!folio
+          ? '读取中…'
+          : paidEmpty
+            ? '请输入已收总额（清零请填 0）'
+            : paidDiff !== 0
+              ? `较当前 ${paidDiff > 0 ? '+' : '−'}${fmtMoney(Math.abs(paidDiff))}`
+              : undefined}
       >
         <input
           className="input" inputMode="decimal" value={paidValue}
@@ -2481,7 +2469,7 @@ function EditDrawer({ res, channels, busy, onClose, onConfirm }: {
       </Field>
       {confirmReduce && (
         <div className="danger-note" style={{ marginBottom: 12 }}>
-          将把已收总额从 <b>{fmtMoney(curPaid)}</b> 降至 <b>{fmtMoney(paidAmount)}</b>（冲减 <b>{fmtMoney(round2(curPaid - paidAmount))}</b>）。请再次点击下方按钮确认。
+          已收将从 <b>{fmtMoney(curPaid)}</b> 降至 <b>{fmtMoney(paidAmount)}</b>（冲减 <b>{fmtMoney(round2(curPaid - paidAmount))}</b>，从最新收款起冲减、不生成退款凭证）。再次点击确认。
         </div>
       )}
       <Field label="补收方式（增加时使用）">
@@ -2489,7 +2477,6 @@ function EditDrawer({ res, channels, busy, onClose, onConfirm }: {
           {(pms.data ?? []).map(m => <option key={m.code} value={m.code}>{m.name}</option>)}
         </select>
       </Field>
-      <p className="hint warn">减少已收会冲减收款记录（从最新一笔起），不生成退款凭证。</p>
     </Drawer>
   )
 }
@@ -2525,15 +2512,7 @@ function UndoCheckInDialog({ res, paid, busy, onClose, onConfirm }: {
         </span>
       </div>
       <div className="danger-note">
-        <b>撤销将立即生效，且不可自动恢复：</b>
-        <ul>
-          <li>房态退回「空脏」，需在房态盘点「设净」才能再次售卖；</li>
-          <li>
-            该预订的收款记录 {received > 0 ? `${fmtMoney(received)} ` : ''}原样保留，账单余额不变；
-            需更正金额请用「编辑实收」；
-          </li>
-          <li>预订恢复为「已确认」，原锁定房号 {res.room_number ?? '—'} 仍保留；</li>
-        </ul>
+        撤销立即生效且不可自动恢复；房态转空脏后需重设净房，已收款原样保留。
       </div>
     </Drawer>
   )
@@ -2566,12 +2545,7 @@ function UndoCheckOutDialog({ res, paid, busy, onClose, onConfirm }: {
         <span>{paid === undefined ? '读取中…' : paid > 0 ? `${fmtMoney(paid)} · 保留（不退款）` : '无收款'}</span>
       </div>
       <div className="danger-note">
-        <b>撤销后客人回到在住：</b>
-        <ul>
-          <li>房态恢复为「在住」，可重新办理退房；</li>
-          <li>已收款项原样保留，账单余额按现有账目重算，不生成退款；</li>
-          <li>若该房间已安排新客入住，系统按「前客未退」并存，请先核实房间情况；</li>
-        </ul>
+        撤销后恢复在住并保留已收款；若该房已有新客入住，请先核实房间情况。
       </div>
     </Drawer>
   )
@@ -2630,11 +2604,13 @@ function EditPaidDialog({ res, folio, busy, onClose, onConfirm }: {
       <div className="info-row"><span>当前已收</span><span>{folio ? fmtMoney(cur) : '读取中…'}</span></div>
       <Field
         label="已收总额（整单，元）"
-        hint={folio
-          ? (isEmpty
-            ? '请输入已收总额（如确需清零请明确输入 0）。'
-            : `较当前 ${diff >= 0 ? '+' : '−'}${fmtMoney(Math.abs(diff))} · 保存后余额 = 应收 − 已收总额。`)
-          : '读取中…'}
+        hint={!folio
+          ? '读取中…'
+          : isEmpty
+            ? '请输入已收总额（清零请填 0）'
+            : diff !== 0
+              ? `较当前 ${diff > 0 ? '+' : '−'}${fmtMoney(Math.abs(diff))}`
+              : undefined}
       >
         <input
           className="input" inputMode="decimal" value={value}
@@ -2643,7 +2619,7 @@ function EditPaidDialog({ res, folio, busy, onClose, onConfirm }: {
       </Field>
       {confirmReduce && (
         <div className="danger-note" style={{ marginBottom: 12 }}>
-          将把已收总额从 <b>{fmtMoney(cur)}</b> 降至 <b>{fmtMoney(amount)}</b>（冲减 <b>{fmtMoney(round2(cur - amount))}</b>）。请再次点击下方按钮确认。
+          已收将从 <b>{fmtMoney(cur)}</b> 降至 <b>{fmtMoney(amount)}</b>（冲减 <b>{fmtMoney(round2(cur - amount))}</b>，从最新收款起冲减、不生成退款凭证）。再次点击确认。
         </div>
       )}
       <Field label="补收方式（增加时使用）">
@@ -2651,7 +2627,6 @@ function EditPaidDialog({ res, folio, busy, onClose, onConfirm }: {
           {(pms.data ?? []).map(m => <option key={m.code} value={m.code}>{m.name}</option>)}
         </select>
       </Field>
-      <p className="hint warn">减少已收会冲减收款记录（从最新一笔起），不生成退款凭证。</p>
     </Drawer>
   )
 }
@@ -2851,7 +2826,7 @@ function BookDrawer({ open, lines, channels, busy, depositResetTick, onClose, on
       )}
 
       <div className="section-sub" style={{ margin: '6px 0 8px' }}>
-        房间（{lines.length} 间）· 在日历上继续点击或拖选可追加
+        房间（{lines.length} 间）
       </div>
       <div className="book-lines">
         {lines.map((l, i) => {
@@ -2895,8 +2870,7 @@ function BookDrawer({ open, lines, channels, busy, depositResetTick, onClose, on
         </select>
       </Field>
       {/* 预收款（选填）：押金/订金/预付款，创建时一并入账；多间预订只收一次（随第一行） */}
-      <Field label={`预收款（选填，元）${lines.length > 1 ? ' · 整单收一次' : ''}`}
-             hint="预订阶段可提前收款（押金 / 订金 / 预付全款），创建时一并入账。">
+      <Field label={`预收款（选填，元）${lines.length > 1 ? ' · 整单收一次' : ''}`}>
         <input
           className="input" inputMode="decimal" value={depositText}
           placeholder="如：500（押金）· 留空则到店结清"

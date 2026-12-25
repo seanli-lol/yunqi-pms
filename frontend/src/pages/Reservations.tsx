@@ -496,7 +496,7 @@ function NewReservationDialog({ open, onClose, channels, types, onSubmit, creati
         ) : (
           <Field
             label="协议总价（整单，元）"
-            hint={type ? `折合 ${fmtMoney(unitPrice)}/${unitLabel}（${units} ${unitLabel}）· 最终应收 ${fmtMoney(finalTotal)}。` : '请先选择房型。'}
+            hint={type ? `折合 ${fmtMoney(unitPrice)}/${unitLabel}` : undefined}
           >
             <input
               className="input" inputMode="decimal" value={totalText} placeholder="0"
@@ -512,7 +512,7 @@ function NewReservationDialog({ open, onClose, channels, types, onSubmit, creati
           </Field>
           <Field
             label="协议总价（整单，元）"
-            hint={type ? `折合 ${fmtMoney(unitPrice)}/${unitLabel}（${units} ${unitLabel}）· 最终应收 ${fmtMoney(finalTotal)}；改天数时按折合单价自动重算。` : '请先选择房型。'}
+            hint={type ? `折合 ${fmtMoney(unitPrice)}/${unitLabel} · 共 ${nights} 晚` : undefined}
           >
             <input
               className="input" inputMode="decimal" value={totalText} placeholder="0"
@@ -522,11 +522,6 @@ function NewReservationDialog({ open, onClose, channels, types, onSubmit, creati
         </div>
       )}
       <DateRangePopover ctrl={datePicker} />
-      <p className="hint">
-        {stayType === 'hourly' && hourlyAvail
-          ? `钟点房费 ${fmtMoney(finalTotal)}（${hours} 小时 × ${fmtMoney(unitPrice)}）`
-          : type ? `共 ${nights} 晚 · 折合 ${fmtMoney(unitPrice)}/晚 · 应收 ${fmtMoney(finalTotal)}` : '请选择房型与日期。'}
-      </p>
       <div className="form-row mt-16">
         <Field label="来源">
           <select className="select" value={channelId ?? ''} onChange={e => setChannelId(e.target.value ? Number(e.target.value) : null)}>
@@ -538,10 +533,7 @@ function NewReservationDialog({ open, onClose, channels, types, onSubmit, creati
         </Field>
       </div>
       {/* 预收款（选填）：预订阶段直接收押金/订金/预付款，创建时一并入账 */}
-      <Field
-        label="预收款（选填，元）"
-        hint="预订阶段可提前收款（押金 / 订金 / 预付全款），创建时一并入账。"
-      >
+      <Field label="预收款（选填，元）">
         <input
           className="input" inputMode="decimal" value={depositText}
           placeholder="如：500（押金）· 留空则到店结清"
@@ -562,9 +554,7 @@ function NewReservationDialog({ open, onClose, channels, types, onSubmit, creati
       )}
       {deposit > 0 && (
         <p className="hint">
-          {stayType === 'hourly' && hourlyAvail
-            ? `创建后入账 ${fmtMoney(deposit)} · 钟点房费 ${fmtMoney(finalTotal)} · 余款到店结清`
-            : `创建后入账 ${fmtMoney(deposit)} · 应收 ${fmtMoney(finalTotal)} · 余款 ${fmtMoney(Math.max(0, round2(finalTotal - deposit)))} 到店结清`}
+          创建后入账 {fmtMoney(deposit)} · 余款 {fmtMoney(Math.max(0, round2(finalTotal - deposit)))}
         </p>
       )}
     </Dialog>

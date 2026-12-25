@@ -207,7 +207,7 @@ function EditHotelDialog({ hotel, onClose, onSubmit, busy }: {
         <Field label="店长姓名"><input className="input" value={contact} onChange={e => setContact(e.target.value)} /></Field>
       </div>
       <Field label="地址"><input className="input" value={addr} onChange={e => setAddr(e.target.value)} /></Field>
-      <Field label="状态" hint="筹备中的酒店不出现在登录页选择列表，已登录会话不受影响。">
+      <Field label="状态" hint="筹备中酒店不可建单或办理入住">
         <Segmented
           value={active ? 'on' : 'off'}
           options={[{ key: 'on', label: '营业中' }, { key: 'off', label: '筹备中' }]}
@@ -240,7 +240,7 @@ function ChannelsTab() {
       <div className="card">
         <div className="card-head">
           <div className="section-sub" style={{ fontSize: 13.5 }}>
-            预订来源的颜色与展示顺序 · 顺序决定下拉选项与房态盘图例排列
+            共 {(list.data ?? []).length} 个渠道
           </div>
           <button className="btn btn-primary btn-sm" onClick={() => setAddOpen(true)}>添加渠道</button>
         </div>
@@ -342,7 +342,7 @@ function AddChannelDialog({ open, onClose, onSubmit }: {
       }
     >
       <Field label="渠道名称" required><input className="input" value={name} onChange={e => setName(e.target.value)} placeholder="如：抖音团购" /></Field>
-      <Field label="颜色" required hint="颜色将用于预订方块最前端的来源竖条与图例。">
+      <Field label="颜色" required>
         <input className="input" type="color" value={color} onChange={e => setColor(e.target.value)} style={{ height: 44, padding: 6, cursor: 'pointer' }} />
       </Field>
     </Dialog>
@@ -384,7 +384,7 @@ function PayMethodsTab() {
       <div className="card">
         <div className="card-head">
           <div className="section-sub" style={{ fontSize: 13.5 }}>
-            前台收款与入住登记的收款方式选项 · 顺序决定下拉选项排列
+            共 {(list.data ?? []).length} 种方式
           </div>
           <button className="btn btn-primary btn-sm" onClick={() => setAddOpen(true)}>添加方式</button>
         </div>
@@ -482,7 +482,7 @@ function PayMethodDialog({ open, onClose, onSubmit, title, submitText, initial }
       }
     >
       <Field label="方式名称" required><input className="input" value={name} onChange={e => setName(e.target.value)} placeholder="如：协议挂账" /></Field>
-      <Field label="说明" hint="选填，仅用于设置页备注。">
+      <Field label="说明">
         <input className="input" value={remark} onChange={e => setRemark(e.target.value)} placeholder="如：挂账协议单位，月末统一结算" />
       </Field>
     </Dialog>
@@ -609,7 +609,7 @@ function TypesTab() {
       >
         <Field label="房型名称" required><input className="input" value={fName} onChange={e => setFName(e.target.value)} placeholder="如：商务大床房" /></Field>
         <div className="form-row">
-          <Field label="基准价" required hint="整晚价格（元/晚），支持到分。">
+          <Field label="基准价（元/晚）" required>
             <input className="input" type="number" min="0" step="0.01" value={fPrice} onChange={e => setFPrice(e.target.value)} placeholder="每晚价格" />
           </Field>
           <Field label="可住人数">
@@ -633,7 +633,7 @@ function TypesTab() {
             ))}
           </div>
           <button type="button" className="btn btn-ghost btn-sm" onClick={addTier} style={{ alignSelf: 'flex-start' }}>＋ 添加档位</button>
-          <span className="hint">每档为该时长的<b>整单总价</b>（非每小时），如 2 小时 ¥80；全部删除即该房型不支持钟点房。</span>
+          <span className="hint">填该时长<b>整单总价</b>；留空即不支持钟点房。</span>
         </Field>
         <Field label="说明"><textarea className="input" rows={2} value={fDesc} onChange={e => setFDesc(e.target.value)} placeholder="床型、景观、设施等" /></Field>
       </Dialog>
@@ -817,7 +817,7 @@ function RoomsTab() {
         <div className="info-row"><span>房号</span><span>{delRes?.room_number}</span></div>
         <div className="info-row"><span>房型 / 楼层</span><span>{delRes ? `${delRes.room_type_name} · ${delRes.floor}F` : ''}</span></div>
         <div className="info-row"><span>当前状态</span><span>{delRes?.status === 'vacant_clean' ? '空净' : delRes?.status === 'vacant_dirty' ? '空脏' : delRes?.status === 'maintenance' ? '维修' : '在住'}</span></div>
-        <div className="danger-note">删除后该客房将从本店<b>永久移除</b>（房态盘与客房列表同步消失），操作写入酒店日志。仅<b>无任何预订记录</b>（含历史）的客房可删除；有在住客人或历史预订时会被拒绝，只能调整房态或保留档案。</div>
+        <div className="danger-note">删除后将<b>永久移除</b>且不可恢复；仅无任何历史预订的客房可删除。</div>
       </ConfirmDialog>
     </>
   )
@@ -870,7 +870,7 @@ function HotelPicks({ hotels, selected, onChange }: {
         })}
       </div>
       <span className="hint" style={{ display: 'block', marginTop: 6 }}>
-        第一个勾选的为<b>主店</b>（登录后默认进入）。
+        首个勾选为<b>主店</b>（默认登录）。
       </span>
     </>
   )
@@ -1041,7 +1041,6 @@ function AddStaffDialog({ open, onClose, hotels, canPickHotel, defaultHotelId, o
         </Field>
         <Field label="初始密码" required><input className="input" type="password" autoComplete="new-password" placeholder="至少 6 位" value={pwd} onChange={e => setPwd(e.target.value)} /></Field>
       </div>
-      <p className="hint">密码至少 6 位。</p>
     </Dialog>
   )
 }

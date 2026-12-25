@@ -938,7 +938,7 @@ export default function MobileRooms() {
             <div className="m-floating-dock">
               <div className="m-dock-info">
                 <div className="m-dock-title">已选 {selections.length} 间 · 预计 {fmtShort(dockSummary.total)}</div>
-                <div className="m-dock-sub">{dockSummary.text} · 可继续点邻日连晚或跨房加间</div>
+                <div className="m-dock-sub">{dockSummary.text}</div>
               </div>
               <button type="button" className="m-dock-clear" onClick={() => setSelections([])}>清空</button>
               <button type="button" className="m-dock-go" onClick={openBookFromSelections}>去预订 ({selections.length})</button>
@@ -1709,7 +1709,8 @@ export default function MobileRooms() {
       <BottomSheet open={legendSheet} onClose={() => setLegendSheet(false)} title="房态盘图例与手势">
         <div className="m-legend-grid">
           <div className="m-legend-it"><i className="m-lg-swatch" style={{ background: 'var(--accent-tint)', borderColor: 'var(--accent-line)' }} />在住订单</div>
-          <div className="m-legend-it"><i className="m-lg-swatch" style={{ background: 'var(--warning-tint)', borderColor: 'var(--warning-line)' }} />未来抵店 / 脏房</div>
+          <div className="m-legend-it"><i className="m-lg-swatch" style={{ background: 'var(--warning-tint)', borderColor: 'var(--warning-line)' }} />未来抵店</div>
+          <div className="m-legend-it"><i className="m-lg-swatch" style={{ background: 'var(--dirty-tint)', borderColor: 'var(--dirty-line)' }} />空脏房</div>
           <div className="m-legend-it"><i className="m-lg-swatch" style={{ background: 'var(--past-bg)', borderColor: 'var(--past-border)' }} />已离店（压左1/3）</div>
           <div className="m-legend-it"><i className="m-lg-swatch" style={{ background: 'var(--danger-tint)', borderColor: 'var(--danger-line)' }} />钟点房已超时</div>
           <div className="m-legend-it"><Badge color="red">欠</Badge> 未结清欠款</div>
@@ -2334,7 +2335,6 @@ function MobileEditPaidSheet({ res, busy, onClose, onConfirm }: {
           ))}
         </div>
       </div>
-      <p className="hint warn">减少已收会冲减收款记录（从最新一笔起），不生成退款凭证。</p>
     </BottomSheet>
   )
 }

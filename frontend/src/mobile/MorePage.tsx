@@ -43,7 +43,7 @@ export default function MorePage() {
 
   return (
     <>
-      <PageHead title="更多" desc="经营模块与账号偏好" />
+      <PageHead title="更多" />
 
       <div className="card">
         <div className="list-row">

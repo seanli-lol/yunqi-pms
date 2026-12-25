@@ -155,10 +155,7 @@ export default function Reports() {
 
       <div className="card mt-24">
         <div className="card-head">
-          <div>
-            <div className="card-title">入住率与营收趋势</div>
-            <div className="section-sub">每日入住率（%）· 每日营收（元）</div>
-          </div>
+          <div className="card-title">入住率与营收趋势</div>
           <div style={{ display: 'flex', gap: 14, alignItems: 'center', fontSize: 12.5, color: 'var(--text-secondary)', flexWrap: 'wrap' }}>
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
               <i style={{ width: 14, height: 3, borderRadius: 2, background: 'var(--accent)', display: 'inline-block' }} />

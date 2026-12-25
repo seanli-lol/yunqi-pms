@@ -93,8 +93,8 @@ export default function Billing() {
           <div className="stat-value">{inhouse.length}<span className="unit">间</span></div>
           <div className="stat-sub">
             {inhouseUnpaid.length > 0
-              ? <>待结 <b className="down">{fmtMoney(inhouseUnpaidAmount)}</b> · 在住账单实时更新</>
-              : '在住账单实时更新'}
+              ? <>待结 <b className="down">{fmtMoney(inhouseUnpaidAmount)}</b></>
+              : '已全部结清'}
           </div>
         </button>
         <button type="button" className="card stat stat-btn" onClick={() => setStatModal('unpaid')}>
@@ -322,7 +322,7 @@ export default function Billing() {
             {(pms.data ?? []).map(m => <option key={m.code} value={m.code}>{m.name}</option>)}
           </select>
         </Field>
-        <Field label="备注" hint="选填，最多 120 字">
+        <Field label="备注">
           <input
             className="input"
             maxLength={120}

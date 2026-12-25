@@ -78,10 +78,10 @@ export function CheckInDialog({ res, busy, drawer = false, onClose, onConfirm }:
         </Field>
       </div>
       <p className="hint">
-        {/* 房费取 room_charge_total：连住合并/分段计价后 ≠ 单价 × 晚数 */}
-        应收 {fmtMoney(res.balance_due)}（{res.stay_type === 'hourly' ? `钟点房费 ${fmtMoney(res.room_charge_total ?? res.rate * res.hours)}` : `房费 ${fmtMoney(res.room_charge_total ?? res.rate * res.nights)}（整单总价）`}）· 实收填本次入住整单总额 · 实收 0 = 到店后结清 · 免押金入住
+        应收 {fmtMoney(res.balance_due)}
+        {res.guest_phone ? ` · 手机 ${res.guest_phone}` : ''}
+        {res.channel_name ? ` · ${res.channel_name}` : ''}
       </p>
-      <p className="hint">手机号：{res.guest_phone || '未留（到店补录）'} · 预订来源 {res.channel_name ?? '—'}</p>
     </>
   )
 
@@ -159,7 +159,7 @@ export function ExtendDialog({ res, busy, drawer = false, onClose, onConfirm }: 
   const fields = (
     <>
       {hourly ? (
-        <Field label="延住小时数" required hint={`当前 ${res.hours} 小时，累计不可超过 12 小时。`}>
+        <Field label="延住小时数" required hint={`当前 ${res.hours} 小时，累计不超 12 小时`}>
           <input className="input" inputMode="numeric" value={hours}
                  onChange={e => {
                    const digits = e.target.value.replace(/[^\d]/g, '')
@@ -168,7 +168,7 @@ export function ExtendDialog({ res, busy, drawer = false, onClose, onConfirm }: 
                  }} placeholder="1" />
         </Field>
       ) : (
-        <Field label="延住晚数" required hint={`离店日 ${md(res.check_out)} → 延住后 ${md(newOut)}`}>
+        <Field label="延住晚数" required hint={`新离店 ${md(newOut)}`}>
           <input className="input" inputMode="numeric" value={nights}
                  onChange={e => {
                    const digits = e.target.value.replace(/[^\d]/g, '')
@@ -179,15 +179,11 @@ export function ExtendDialog({ res, busy, drawer = false, onClose, onConfirm }: 
       )}
       <Field
         label="延住总价（整单，元）"
-        hint={`折合 ${fmtMoney(rate)}/${unitLabel}（${units} ${unitLabel}）· 本次应收 ${fmtMoney(amount)}；改数量时按折合单价自动重算。`}
+        hint={`折合 ${fmtMoney(rate)}/${unitLabel}`}
       >
         <input className="input" inputMode="decimal" value={totalText}
                onChange={e => setTotalText(moneyInputText(e.target.value))} />
       </Field>
-      <p className="hint">
-        本次应收：<b>{fmtMoney(amount)}</b>
-        {hourly ? `（${h} 小时 × ${fmtMoney(rate)}，延住后共 ${res.hours + h} 小时）` : `（${n} 晚 × ${fmtMoney(rate)}，新离店 ${md(newOut)}）`}
-      </p>
     </>
   )
 
@@ -326,10 +322,10 @@ export function EditBookingDialog({ res, channels, busy, onClose, onConfirm }: {
   const fields = (
     <>
       <div className="form-row">
-        <Field label="客人姓名" required hint="修改姓名/手机号会同步更新该客户的客户档案，历史订单跟随更新。">
+        <Field label="客人姓名" required>
           <GuestNameInput value={name} onChange={setName} onPick={g => { setName(g.name); setPhone(g.phone || '') }} />
         </Field>
-        <Field label="手机号" hint="同店已有客户使用此手机号时将提示核对，避免档案串档。">
+        <Field label="手机号">
           <input className="input" value={phone} onChange={e => setPhone(e.target.value)} placeholder="可留空，到店时补录" />
         </Field>
       </div>
@@ -338,7 +334,7 @@ export function EditBookingDialog({ res, channels, busy, onClose, onConfirm }: {
           <DateRangeInput ctrl={datePicker} side="start" />
         </Field>
         {!hourly ? (
-          <Field label="入住天数" required hint={`离店日 ${md(checkOut)}；所选时段被占用时保存会被拦截。`}>
+          <Field label="入住天数" required hint={`离店 ${md(checkOut)}`}>
             <input className="input" inputMode="numeric" value={nightsText} onChange={e => onNightsChange(e.target.value)} />
           </Field>
         ) : (
@@ -354,7 +350,7 @@ export function EditBookingDialog({ res, channels, busy, onClose, onConfirm }: {
           </Field>
           <Field
             label="房价总额（整单，元）"
-            hint={`折合 ${fmtMoney(unitPrice)}/${unitLabel}（${units} ${unitLabel}）· 最终应收 ${fmtMoney(finalTotal)}${segPriced ? ' · 本单分段计价，改总额/天数会把各段房费合并为按此额度整段重算' : ''}。`}
+            hint={`折合 ${fmtMoney(unitPrice)}/${unitLabel}${segPriced ? ' · 修改将重算分段房费' : ''}`}
           >
             <input
               className="input" inputMode="decimal" value={totalText}
@@ -367,7 +363,7 @@ export function EditBookingDialog({ res, channels, busy, onClose, onConfirm }: {
       {hourly && (
         <Field
           label="房价总额（整单，元）"
-          hint={`折合 ${fmtMoney(unitPrice)}/${unitLabel}（${units} ${unitLabel}）· 最终应收 ${fmtMoney(finalTotal)}。`}
+          hint={`折合 ${fmtMoney(unitPrice)}/${unitLabel}`}
         >
           <input
             className="input" inputMode="decimal" value={totalText}
@@ -386,9 +382,6 @@ export function EditBookingDialog({ res, channels, busy, onClose, onConfirm }: {
           <input className="input" value={notes} onChange={e => setNotes(e.target.value)} placeholder="如：高楼层、无烟房" />
         </Field>
       </div>
-      {res.stay_type === 'hourly' && (
-        <p className="hint">钟点房不可改期，如需调整请延住或重新开单。</p>
-      )}
     </>
   )
 
@@ -473,9 +466,7 @@ export function AddPaymentDialog({ res, onClose, onSubmit, busy }: {
           本单当前已结清{(res?.refund_due ?? 0) > 0 ? `（已多收 ${fmtMoney(res?.refund_due ?? 0)}）` : ''}，继续收款将产生「多收待退」，请确认是否为目标订单。
         </div>
       ) : null}
-      <Field label="收款金额（元）" required hint={isPrepay
-        ? '预订阶段可提前收款（押金 / 订金 / 预付全款）；建议在备注注明款项性质。'
-        : '订单可随时补收；取消预订才会清除已收款。'}>
+      <Field label="收款金额（元）" required>
         <input
           className="input" inputMode="decimal" autoFocus
           placeholder={isPrepay ? '如：500（押金）或 1740（预付全款）' : '如：572.50'}
@@ -483,15 +474,15 @@ export function AddPaymentDialog({ res, onClose, onSubmit, busy }: {
           onChange={e => setAmount(moneyInputText(e.target.value))}
         />
       </Field>
-      <Field label="收款方式" hint="选项与顺序来自「设置 → 收款方式」配置。">
+      <Field label="收款方式">
         <select className="select" value={method} onChange={e => setMethod(e.target.value)}>
           {(pms.data ?? []).map(m => <option key={m.code} value={m.code}>{m.name}</option>)}
         </select>
       </Field>
-      <Field label="备注" hint="选填 · 展示在收款明细与操作日志，最多 120 字。">
+      <Field label="备注">
         <input
           className="input" maxLength={120}
-          placeholder="如：代收押金、订金、楼层调整差价"
+          placeholder="选填，如：代收押金、订金、楼层调整差价"
           value={remark}
           onChange={e => setRemark(e.target.value)}
         />

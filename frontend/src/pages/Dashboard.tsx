@@ -87,7 +87,6 @@ export default function Dashboard() {
                 <span className="dot dot-orange" />
                 <span className="list-main">
                   <span className="list-title">{data.pending_confirm} 单预订待确认</span>
-                  <span className="list-sub">在预订管理中逐单确认</span>
                 </span>
                 <span className="list-side muted">›</span>
               </a>
@@ -117,7 +116,6 @@ export default function Dashboard() {
                 <span className="dot dot-red" />
                 <span className="list-main">
                   <span className="list-title">{data.maintenance_count} 间客房维修中</span>
-                  <span className="list-sub">维修完成后在房态盘点「设净」恢复可售</span>
                 </span>
                 <span className="list-side muted">›</span>
               </a>

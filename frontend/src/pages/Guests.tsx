@@ -231,8 +231,8 @@ function EditGuestDialog({ guest, busy, onClose, onSubmit }: {
         <Field label="手机号" required><input className="input" value={phone} onChange={e => setPhone(e.target.value)} placeholder="11 位手机号" /></Field>
         <Field label="证件号"><input className="input" value={idNo} onChange={e => setIdNo(e.target.value)} placeholder="身份证 / 护照" /></Field>
       </div>
-      <Field label="备注" hint="偏好、忌口、熟客习惯等，仅本店员工可见。">
-        <textarea className="input" rows={3} value={notes} onChange={e => setNotes(e.target.value)} placeholder="例如：喜欢高楼层、忌辣" />
+      <Field label="备注">
+        <textarea className="input" rows={3} value={notes} onChange={e => setNotes(e.target.value)} placeholder="偏好、忌口、熟客习惯等" />
       </Field>
     </Dialog>
   )
