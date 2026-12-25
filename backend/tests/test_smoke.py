@@ -2878,3 +2878,46 @@ def test_rooms_board_remain_checked_out_and_hourly():
     assert bd1["remain"][0] == base_d0 - 2
     # d1：仅正常已退(1) 占 1 间，提前退房尾夜已释放可售
     assert bd1["remain"][1] == base_d1 - 1
+
+
+def test_rooms_board_hover_summary_fields():
+    """房态盘方块返回悬浮概要所需字段（手机号/VIP/备注/实际离店），且对 housekeeper 隐藏手机号 PII"""
+    from datetime import date, timedelta
+    from app.routers.auth import _login_attempts
+    _login_attempts.clear()
+
+    staff_h = _headers(_login("wanglin")["token"])
+    hk_h = _headers(_login("zhanggf")["token"])
+    d0 = date.today() + timedelta(days=210)
+    d2 = d0 + timedelta(days=2)
+
+    rooms = [rm for rm in client.get("/api/rooms", headers=staff_h).json() if rm["status"] != "maintenance"]
+    rm = rooms[0]
+    created = client.post("/api/reservations", headers=staff_h, json={
+        "guest_name": "悬浮概要测试客", "guest_phone": "13800138899",
+        "room_id": rm["id"], "check_in": d0.isoformat(), "check_out": d2.isoformat(),
+        "notes": "高楼层无烟房", "status": "confirmed",
+    }).json()
+    rid = created["id"]
+
+    def _find_block(headers):
+        bd = client.get(f"/api/rooms/board?start={d0.isoformat()}&days=3", headers=headers).json()
+        for g in bd["groups"]:
+            for r in g["rooms"]:
+                for b in r["blocks"]:
+                    if b["id"] == rid:
+                        return b
+        return None
+
+    blk_staff = _find_block(staff_h)
+    assert blk_staff is not None
+    assert blk_staff["guest_phone"] == "13800138899"
+    assert blk_staff["notes"] == "高楼层无烟房"
+    assert blk_staff["check_in"] == d0.isoformat()
+    assert blk_staff["check_out"] == d2.isoformat()
+    assert "guest_vip" in blk_staff and "actual_check_out" in blk_staff
+
+    blk_hk = _find_block(hk_h)
+    assert blk_hk is not None
+    assert blk_hk["guest_phone"] == ""
+

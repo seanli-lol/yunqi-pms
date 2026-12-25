@@ -259,9 +259,11 @@ export interface HourlyTier { hours: number; price: number }
 export interface RoomType { id: number; name: string; base_price: number; hourly_price: number; hourly_rates: HourlyTier[]; capacity: number; description: string; room_count: number }
 export interface Room { id: number; room_number: string; floor: number; status: string; notes: string; room_type_id: number; room_type_name: string; base_price: number; hourly_price?: number; hourly_tiers?: HourlyTier[] }
 export interface CalBlock {
-  id: number; code: string; guest_id?: number; guest_name: string; channel_id: number | null
+  id: number; code: string; guest_id?: number; guest_name: string
+  guest_phone?: string; guest_vip?: string; notes?: string
+  channel_id: number | null
   channel_name: string; channel_color: string
-  check_in: string; check_out: string; status: string; rate: number
+  check_in: string; check_out: string; actual_check_out?: string | null; status: string; rate: number
   stay_type?: string; hours?: number
   // 金额分列（退房角标明细卡用）：应收 = Σ folio_items，已收 = Σ payments，余额 = 应收 - 已收
   balance_due: number; items_total: number; paid_total: number

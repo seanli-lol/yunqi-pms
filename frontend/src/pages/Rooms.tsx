@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -32,6 +32,15 @@ interface ChainInfo { roomNo: string; parts: CalBlock[]; anchor: HTMLElement }
 
 /** 连住合并确认弹层：把浮卡里的多笔并成一笔普通多晚订单（后端保留最早那笔） */
 interface ChainMergeTarget { roomNo: string; parts: CalBlock[] }
+
+/** 房态卡片悬浮概要浮卡（只读展示，pointer-events: none，不干扰点击与拖动） */
+interface BlockHoverInfo {
+  block: CalBlock
+  roomNo: string
+  roomTypeName: string
+  anchor: HTMLElement
+  pointerX: number
+}
 
 /** 日历左侧房型/房号列与日期列的设计基准宽度；宽屏下列宽被 CSS 1fr 拉伸，仅作兜底（见 calGeom） */
 const CELL = 88
@@ -136,6 +145,12 @@ function DesktopRooms() {
   // 连住合并长条明细卡（同一客人多笔首尾相接）：点长条钉住展开，点行逐笔开订单详情抽屉
   const [chain, setChain] = useState<ChainInfo | null>(null)
   const chainRef = useRef<HTMLDivElement | null>(null)
+  /** 房态卡片悬浮概要卡：鼠标悬停方块时显示客户/住期/间夜/应收实收概要 */
+  const [hoverCard, setHoverCard] = useState<BlockHoverInfo | null>(null)
+  const hoverCardRef = useRef<HTMLDivElement | null>(null)
+  const hoverTimerRef = useRef(0)
+  const hoverOpenRef = useRef(false)
+  hoverOpenRef.current = hoverCard !== null
   /** 连住合并确认（浮卡「合并为一笔」→ ConfirmDialog → POST /merge-chain） */
   const [chainMerge, setChainMerge] = useState<ChainMergeTarget | null>(null)
   const [adjustRes, setAdjustRes] = useState<Reservation | null>(null)
@@ -246,6 +261,60 @@ function DesktopRooms() {
   /** 表单类抽屉（入住/延住/编辑登记/撤销/更正实收/调整）打开中：日历点击一律忽略，防误触丢表单 */
   const formDrawerOpen = () => !!(checkinRes || extendRes || editRes || undoRes || undoOutRes || paidRes || adjustRes)
 
+  /* ---------- 房态卡片悬浮概要卡 ---------- */
+  const clearHoverCard = useCallback(() => {
+    window.clearTimeout(hoverTimerRef.current)
+    setHoverCard(null)
+  }, [])
+  const scheduleHoverCard = useCallback((
+    e: React.PointerEvent<HTMLElement>,
+    block: CalBlock,
+    roomNo: string,
+    roomTypeName: string,
+  ) => {
+    if (e.pointerType !== 'mouse') return
+    if (dragRef.current || calSel || dep || chain) return
+    const anchor = e.currentTarget
+    const pointerX = e.clientX
+    window.clearTimeout(hoverTimerRef.current)
+    const delay = hoverOpenRef.current ? 60 : 180
+    hoverTimerRef.current = window.setTimeout(() => {
+      if (dragRef.current || !anchor.isConnected) return
+      setHoverCard({ block, roomNo, roomTypeName, anchor, pointerX })
+    }, delay)
+  }, [calSel, dep, chain])
+
+  useEffect(() => () => window.clearTimeout(hoverTimerRef.current), [])
+
+  useEffect(() => {
+    if (!hoverCard) return
+    const onScroll = () => clearHoverCard()
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') clearHoverCard() }
+    const onDown = () => clearHoverCard()
+    window.addEventListener('scroll', onScroll, true)
+    document.addEventListener('keydown', onKey)
+    window.addEventListener('pointerdown', onDown, true)
+    return () => {
+      window.removeEventListener('scroll', onScroll, true)
+      document.removeEventListener('keydown', onKey)
+      window.removeEventListener('pointerdown', onDown, true)
+    }
+  }, [hoverCard, clearHoverCard])
+
+  useLayoutEffect(() => {
+    const el = hoverCardRef.current
+    if (!el || !hoverCard) return
+    const r = hoverCard.anchor.getBoundingClientRect()
+    const cw = el.offsetWidth
+    const ch = el.offsetHeight
+    const rawLeft = r.width > cw ? hoverCard.pointerX - cw / 2 : r.left
+    const left = Math.max(10, Math.min(rawLeft, window.innerWidth - cw - 10))
+    let top = r.bottom + 8
+    if (top + ch > window.innerHeight - 10) top = Math.max(10, r.top - ch - 8)
+    el.style.left = `${left}px`
+    el.style.top = `${top}px`
+  }, [hoverCard])
+
   /* ---------- 退房角标明细卡 ---------- */
   const closeDep = useCallback(() => { setDep(null); setDepPinned(false) }, [])
   const hideDepSoon = () => {
@@ -255,6 +324,7 @@ function DesktopRooms() {
   const cancelDepHide = () => window.clearTimeout(depHideTimer.current)
   const openDep = (roomNo: string, col: number, list: CalBlock[], anchor: HTMLElement) => {
     cancelDepHide()
+    clearHoverCard()
     setChain(null)   // 与连住明细卡互斥：同时最多一张浮卡
     setDep({ roomNo, day: md(board.data?.day_list[col]?.date ?? ''), deps: list, anchor })
   }
@@ -1117,22 +1187,22 @@ function DesktopRooms() {
                         const chained = !!b.chain?.length
                         // lane 已在 layoutRoomBlocks 里映射好：0=整行无类，1/2=上下轨 lane-1/lane-2
                         const laneCls = lane > 0 ? ` lane-${lane}` : ''
-                        const chainTitle = chained
-                          ? `${b.guest_name} · 连住 ${b.chain!.reduce((s, p) => s + stayNights(p), 0)} 晚（${md(b.check_in)}–${md(b.check_out)}）共 ${b.chain!.length} 笔订单，点击查看明细`
-                          : undefined
                         return (
                           <div
                             key={b.id}
                             className={`cal-block ${cls}${hourlyLive ? ' hourly' : ''}${overtime ? ' overtime' : ''}${hourlyLive && hasBadge ? ' has-badge' : ''}${hourlyLive && colHasDep ? ' has-dep' : ''}${b.truncated && b.stub_cut ? ' truncated' : ''}${laneCls}${chained ? ' chain' : ''}`}
                             data-res-id={b.id}
                             style={{ gridColumn: `${b.col_start + 2} / span ${span}`, ['--src' as any]: b.channel_color }}
-                            title={chainTitle ?? (b.truncated ? `${b.guest_name} · 已离店（${b.check_in.slice(5).replace('-', '/')} 入住，原订至 ${b.check_out.slice(5).replace('-', '/')}，实际已提前退房）` : undefined)}
+                            onPointerEnter={(e) => scheduleHoverCard(e, b, room.number, room.room_type_name)}
+                            onPointerLeave={clearHoverCard}
                             onPointerDown={(e) => {
+                              clearHoverCard()
                               // 合并长条不对应单笔订单：禁止拖动（要改期请点开明细逐笔调整）
                               if (chained) { e.stopPropagation(); return }
                               onBlockPointerDown(e, b, room)
                             }}
                             onClick={(e) => {
+                              clearHoverCard()
                               if (justDraggedRef.current) return
                               // 预订抽屉开着：点方块提示先完成开单并阻止冒泡（防止父行 onCalClick 重复弹提示）；表单抽屉开着：忽略
                               if (booking !== null) {
@@ -1273,15 +1343,19 @@ function DesktopRooms() {
                       <div className="c">{occ} 住 · {clean} 净</div>
                     </div>
                     <div className="rooms">
-                      {list.map(r => (
+                      {list.map(r => {
+                        const occBlk = r.status === 'occupied' ? r.blocks.find(b => b.status === 'checked_in') : undefined
+                        return (
                         <button
                           key={r.id}
                           className={`room ${ROOM_CARD_CLS[r.status] ?? ''}`}
+                          onPointerEnter={occBlk ? (e) => scheduleHoverCard(e, occBlk, r.number, r.room_type_name) : undefined}
+                          onPointerLeave={occBlk ? clearHoverCard : undefined}
                           onClick={() => {
+                            clearHoverCard()
                             if (r.status === 'occupied' && r.current_code) {
                               // 用 blocks 找到在住预订 → 详情
-                              const blk = r.blocks.find(b => b.status === 'checked_in')
-                              if (blk) setDetailRes({ id: blk.id } as Reservation)
+                              if (occBlk) setDetailRes({ id: occBlk.id } as Reservation)
                               else toast('该房间当前无在住预订')
                             } else {
                               setVacantRoom(toRoom(r))
@@ -1296,7 +1370,8 @@ function DesktopRooms() {
                               : ROOM_STATUS_LABEL[r.status]}
                           </span>
                         </button>
-                      ))}
+                        )
+                      })}
                     </div>
                   </div>
                 )
@@ -1782,6 +1857,12 @@ function DesktopRooms() {
           onClose={() => { setPaidRes(null); setDetailRes(paidRes) }}
           onConfirm={(body) => paidMut.mutate({ id: paidRes.id, body })}
         />
+      )}
+
+      {/* ---------- 房态卡片悬浮概要卡（Portal 挂 body，不裁剪、不干扰点击与拖动） ---------- */}
+      {hoverCard && createPortal(
+        <BlockHoverSummary info={hoverCard} cardRef={hoverCardRef} />,
+        document.body,
       )}
 
       {/* ---------- 退房角标明细卡（同日多笔已退聚合；点角标钉住，点行直接开订单详情抽屉） ---------- */}
@@ -2835,5 +2916,112 @@ function BookDrawer({ open, lines, channels, busy, depositResetTick, onClose, on
         </div>
       )}
     </Drawer>
+  )
+}
+
+/** 房态卡片悬浮概要浮卡：展示客户信息、住期/间夜、应收实收与结账状态、备注与单号 */
+function BlockHoverSummary({
+  info,
+  cardRef,
+}: {
+  info: BlockHoverInfo
+  cardRef: React.RefObject<HTMLDivElement>
+}) {
+  const { block: b, roomNo, roomTypeName } = info
+  const isHourly = b.stay_type === 'hourly'
+  const totalNights = stayNights(b)
+  const isChain = !!b.chain?.length
+  const statusBadge = RES_STATUS_BADGE[b.status] ?? { color: 'gray' as const, label: b.status }
+  const overAmt = round2(b.paid_total - b.items_total)
+  const isOver = overAmt > 0
+  const isOwe = !isOver && b.balance_due > 0
+  const isPreArrival = b.status === 'pending' || b.status === 'confirmed'
+  const isEarlyOut = b.status === 'checked_out' && !!b.actual_check_out && b.actual_check_out < b.check_out
+  const isOvertime = isHourly && b.status === 'checked_in' && (b.overtime_minutes ?? 0) > 0
+  const hhmm = (iso?: string) => (iso && iso.length >= 16 ? iso.slice(11, 16) : '')
+
+  return (
+    <div
+      className="cal-hover-card"
+      ref={cardRef}
+      role="tooltip"
+      style={{ ['--src' as any]: b.channel_color }}
+    >
+      <div className="chc-head">
+        <div className="chc-guest">
+          <span className="chc-name">{b.guest_name || '未填姓名'}</span>
+          {b.guest_vip && <Badge color="purple">{b.guest_vip}</Badge>}
+        </div>
+        <Badge color={statusBadge.color}>{statusBadge.label}</Badge>
+      </div>
+
+      <div className="chc-meta">
+        <span>{roomNo} · {roomTypeName}</span>
+        {b.channel_name && (
+          <span className="chc-src">
+            <i style={{ background: b.channel_color }} />
+            {b.channel_name}
+          </span>
+        )}
+        {b.guest_phone && <span className="chc-phone">{maskPhone(b.guest_phone)}</span>}
+      </div>
+
+      <div className="chc-stay">
+        <div className="chc-dates">
+          <div className="chc-date-col">
+            <span className="chc-lab">入住日期</span>
+            <b className="chc-val">{b.check_in}</b>
+          </div>
+          <span className="chc-arrow" aria-hidden="true">→</span>
+          <div className="chc-date-col">
+            <span className="chc-lab">离店日期</span>
+            <b className="chc-val">{b.check_out}</b>
+          </div>
+        </div>
+        <div className={`chc-nights${isOvertime ? ' overtime' : ''}`}>
+          {isHourly ? `钟点 ${b.hours ?? 0} 小时` : `${totalNights} 间夜`}
+        </div>
+      </div>
+
+      {isHourly && b.check_in_at && b.due_at && (
+        <div className={`chc-subline${isOvertime ? ' danger' : ''}`}>
+          <span>时段 {hhmm(b.check_in_at)} – {hhmm(b.due_at)}</span>
+          {isOvertime && <b>已超时 {b.overtime_minutes} 分钟</b>}
+        </div>
+      )}
+      {isEarlyOut && (
+        <div className="chc-subline">
+          <span>实际离店：{b.actual_check_out}（提前退房）</span>
+        </div>
+      )}
+
+      <div className="chc-money">
+        <div className="chc-mcol">
+          <span className="chc-lab">应收</span>
+          <b className="chc-num">{fmtMoney(b.items_total)}</b>
+        </div>
+        <div className="chc-mcol">
+          <span className="chc-lab">实收</span>
+          <b className="chc-num accent">{fmtMoney(b.paid_total)}</b>
+        </div>
+        <div className="chc-mcol">
+          <span className="chc-lab">{isOver ? '多收待退' : isOwe ? (isPreArrival ? '待付金额' : '未结欠款') : '账务状态'}</span>
+          <b className={`chc-num ${isOver ? 'purple' : isOwe ? (isPreArrival ? 'warning' : 'danger') : 'success'}`}>
+            {isOver ? fmtMoney(overAmt) : isOwe ? fmtMoney(b.balance_due) : '已结清'}
+          </b>
+        </div>
+      </div>
+
+      {b.notes && (
+        <div className="chc-notes">
+          <span>备注：</span>{b.notes}
+        </div>
+      )}
+
+      <div className="chc-foot">
+        <span>{isChain ? `连住 ${b.chain!.length} 笔订单` : `单号 ${b.code}`}</span>
+        <span>{isChain ? '点击查看逐笔明细' : '点击查看详情'}</span>
+      </div>
+    </div>
   )
 }

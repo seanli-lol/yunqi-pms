@@ -24,9 +24,11 @@ export function mergeChains(blocks: CalBlock[]): CalBlock[] {
       if (run.length === 1) { out.push(run[0]); run = []; return }
       const first = run[0]
       const last = run[run.length - 1]
+      const mergedNotes = Array.from(new Set(run.map(x => (x.notes ?? '').trim()).filter(Boolean))).join('；')
       out.push({
         ...first,
         check_out: last.check_out,
+        notes: mergedNotes,
         nights: last.col_start + last.nights - first.col_start,
         items_total: round2(run.reduce((s, x) => s + x.items_total, 0)),
         paid_total: round2(run.reduce((s, x) => s + x.paid_total, 0)),

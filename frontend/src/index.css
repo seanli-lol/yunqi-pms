@@ -1552,6 +1552,89 @@ textarea.input { height: auto; padding: 12px 14px; resize: vertical; }
   background: var(--bg); border: 1px solid var(--hairline-soft);
   border-radius: 12px; box-shadow: var(--shadow-pop); padding: 8px;
 }
+/* 房态卡片悬浮概要卡：Portal 挂 body，pointer-events: none 不干扰点击/拖动，z-index 48 低于抽屉(50)与明细浮卡(90) */
+.cal-hover-card {
+  position: fixed; z-index: 48; width: 316px; pointer-events: none;
+  background: var(--bg); border: 1px solid var(--hairline-soft);
+  border-left: 3.5px solid var(--src, var(--accent));
+  border-radius: 14px; box-shadow: var(--shadow-pop);
+  padding: 12px 14px 10px;
+  animation: calHoverIn .12s var(--ease);
+}
+@keyframes calHoverIn {
+  from { opacity: 0; transform: translateY(3px); }
+  to { opacity: 1; transform: none; }
+}
+.cal-hover-card .chc-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  margin-bottom: 5px;
+}
+.cal-hover-card .chc-guest {
+  display: flex; align-items: center; gap: 6px; min-width: 0;
+}
+.cal-hover-card .chc-name {
+  font-size: 15px; font-weight: 600; color: var(--text-primary);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.cal-hover-card .chc-meta {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px;
+  font-size: 12px; color: var(--text-secondary); margin-bottom: 10px;
+}
+.cal-hover-card .chc-src { display: inline-flex; align-items: center; gap: 5px; }
+.cal-hover-card .chc-src i { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
+.cal-hover-card .chc-phone { font-variant-numeric: tabular-nums; }
+.cal-hover-card .chc-stay {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 8px 10px; border-radius: 10px; background: var(--bg-secondary);
+  margin-bottom: 8px;
+}
+.cal-hover-card .chc-dates { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.cal-hover-card .chc-date-col { display: flex; flex-direction: column; gap: 1px; }
+.cal-hover-card .chc-lab { font-size: 10.5px; color: var(--text-tertiary); line-height: 1.2; }
+.cal-hover-card .chc-val {
+  font-size: 12.5px; font-weight: 600; color: var(--text-primary);
+  font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+.cal-hover-card .chc-arrow { font-size: 12px; color: var(--text-tertiary); }
+.cal-hover-card .chc-nights {
+  flex: none; padding: 3px 9px; border-radius: 999px;
+  background: var(--accent-soft); color: var(--accent-deep);
+  font-size: 11.5px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+.cal-hover-card .chc-nights.overtime { background: var(--danger-tint); color: var(--danger-deep); }
+.cal-hover-card .chc-subline {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  font-size: 11.5px; color: var(--text-secondary); padding: 0 2px 8px;
+  font-variant-numeric: tabular-nums;
+}
+.cal-hover-card .chc-subline.danger { color: var(--danger-deep); }
+.cal-hover-card .chc-money {
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px;
+  padding: 8px 10px; border-radius: 10px;
+  border: 1px solid var(--hairline-soft); background: var(--bg);
+}
+.cal-hover-card .chc-mcol { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.cal-hover-card .chc-num {
+  font-size: 13px; font-weight: 600; color: var(--text-primary);
+  font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.cal-hover-card .chc-num.accent { color: var(--accent-deep); }
+.cal-hover-card .chc-num.danger { color: var(--danger-deep); }
+.cal-hover-card .chc-num.warning { color: var(--warning-deep); }
+.cal-hover-card .chc-num.purple { color: var(--purple-deep); }
+.cal-hover-card .chc-num.success { color: var(--success-deep); }
+.cal-hover-card .chc-notes {
+  margin-top: 8px; padding-top: 7px; border-top: 1px solid var(--hairline-soft);
+  font-size: 12px; color: var(--text-secondary); line-height: 1.4;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+  overflow: hidden; word-break: break-word;
+}
+.cal-hover-card .chc-notes span { color: var(--text-tertiary); }
+.cal-hover-card .chc-foot {
+  margin-top: 8px; padding-top: 6px; border-top: 1px solid var(--hairline-soft);
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  font-size: 11px; color: var(--text-tertiary); font-variant-numeric: tabular-nums;
+}
 .dep-pop .t { font-size: 11.5px; font-weight: 600; color: var(--text-secondary); padding: 4px 6px 8px; }
 .dep-pop .agg-list { max-height: 260px; overflow-y: auto; }
 /* 明细行：点行直接在右侧打开订单详情抽屉（更正实收/撤销退房走抽屉底栏） */
