@@ -419,9 +419,19 @@ def rooms_board(
                 block["stub_nights"] = stub_span
                 # 存根末日 = 实际离店日本身 → 灰块右侧收进 1/3（视觉上该日只压左侧）
                 block["stub_cut"] = (actual - start_d).days < days
-        # 占用统计（待确认/已确认/在住均计入占房，与同页方块渲染及 blocking_ids 冲突口径保持一致）
+        # 占用统计（与「订单来了」房态日历及经营报表对齐）：
+        # - pending / confirmed / checked_in：按原住期 [check_in, check_out) 计入占房（与 blocking_ids 冲突口径一致）
+        # - checked_out（已离店）：按有效住期 [check_in, actual_check_out or check_out) 计入占房，
+        #   避免过去日期（如昨日/前日）已离店过夜单被误加回「剩 X 间」；提前退房尾夜自动释放可售；
+        #   钟点房离店后（当日入住当日退）不占用过夜库存
         if res.status in ("pending", "confirmed", "checked_in"):
             for d in range(max(0, (ci - start_d).days), min(days, (co - start_d).days)):
+                occupied_by_day[d].add(res.room_id)
+        elif res.status == "checked_out" and res.stay_type != "hourly":
+            eff_out = co
+            if res.actual_check_out and res.actual_check_out < co:
+                eff_out = res.actual_check_out
+            for d in range(max(0, (ci - start_d).days), min(days, (eff_out - start_d).days)):
                 occupied_by_day[d].add(res.room_id)
 
     room_meta = {r.id: r for r in rooms}

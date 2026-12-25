@@ -2816,3 +2816,65 @@ def test_audit_report_fixes_2026_12_24():
     r_gpage = client.get("/api/guests?limit=2&offset=0", headers=staff_h)
     assert r_gpage.status_code == 200 and len(r_gpage.json()) <= 2
     assert int(r_gpage.headers["X-Total-Count"]) >= len(r_gpage.json())
+
+
+def test_rooms_board_remain_checked_out_and_hourly():
+    """房态盘 remain 对齐「订单来了」口径：
+    - 正常已退房（checked_out）过夜单仍计入 [check_in, check_out) 占用（防止历史日期虚高）
+    - 提前退房（actual_check_out < check_out）仅计入 [check_in, actual_check_out)，尾夜释放可售
+    - 已退房钟点房（stay_type='hourly'）不占用过夜库存
+    """
+    from datetime import date, timedelta
+    from app.db import SessionLocal
+    from app.models import Reservation
+    from app.routers.auth import _login_attempts
+    _login_attempts.clear()
+
+    staff_h = _headers(_login("wanglin")["token"])
+    d0 = date.today() + timedelta(days=200)
+    d1 = d0 + timedelta(days=1)
+    d2 = d0 + timedelta(days=2)
+
+    types = client.get("/api/room-types", headers=staff_h).json()
+    big_rt = next(t for t in types if t["hourly_rates"])
+    rooms = [rm for rm in client.get("/api/rooms", headers=staff_h).json()
+             if rm["room_type_id"] == big_rt["id"] and rm["status"] != "maintenance"]
+    assert len(rooms) >= 3
+    r_norm, r_early, r_hr = rooms[0], rooms[1], rooms[2]
+
+    bd0 = client.get(f"/api/rooms/board?start={d0.isoformat()}&days=2", headers=staff_h).json()
+    base_d0, base_d1 = bd0["remain"][0], bd0["remain"][1]
+
+    # 1) 正常已退房过夜单（2 晚）
+    res_norm = client.post("/api/reservations", headers=staff_h, json={
+        "guest_name": "已退正常客", "room_id": r_norm["id"],
+        "check_in": d0.isoformat(), "check_out": d2.isoformat(), "status": "confirmed",
+    }).json()["id"]
+    # 2) 提前退房过夜单（原订 2 晚，实住 1 晚 d0~d1）
+    res_early = client.post("/api/reservations", headers=staff_h, json={
+        "guest_name": "已退提前客", "room_id": r_early["id"],
+        "check_in": d0.isoformat(), "check_out": d2.isoformat(), "status": "confirmed",
+    }).json()["id"]
+    # 3) 已退房钟点房（d0 当日）
+    res_hr = client.post("/api/reservations", headers=staff_h, json={
+        "guest_name": "已退钟点客", "room_id": r_hr["id"],
+        "check_in": d0.isoformat(), "stay_type": "hourly", "hours": 3, "status": "confirmed",
+    }).json()["id"]
+
+    with SessionLocal() as db:
+        rn = db.get(Reservation, res_norm)
+        rn.status = "checked_out"
+        rn.actual_check_out = d2
+        re_ = db.get(Reservation, res_early)
+        re_.status = "checked_out"
+        re_.actual_check_out = d1
+        rh = db.get(Reservation, res_hr)
+        rh.status = "checked_out"
+        rh.actual_check_out = d0
+        db.commit()
+
+    bd1 = client.get(f"/api/rooms/board?start={d0.isoformat()}&days=2", headers=staff_h).json()
+    # d0：正常已退(1) + 提前已退(1) 占 2 间，钟点已退不占过夜
+    assert bd1["remain"][0] == base_d0 - 2
+    # d1：仅正常已退(1) 占 1 间，提前退房尾夜已释放可售
+    assert bd1["remain"][1] == base_d1 - 1
