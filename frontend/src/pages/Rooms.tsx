@@ -12,7 +12,7 @@ import {
 } from '../api'
 import { useAuth } from '../auth'
 import { DateRangeInput, DateRangePopover, diffDaysIso, formatIso, useDateRangePicker } from '../datePicker'
-import { Badge, ConfirmDialog, Dialog, Drawer, Field, PageHead, Segmented, Spinner, useToast, RES_STATUS_BADGE } from '../ui'
+import { Badge, ConfirmDialog, Dialog, Drawer, Field, Segmented, Spinner, useToast, RES_STATUS_BADGE } from '../ui'
 import { AddPaymentDialog, CheckInDialog, EditBookingDialog, ExtendDialog } from '../dialogs'
 import { GuestNameInput } from '../GuestNameInput'
 import MobileRooms from '../mobile/MobileRooms'
@@ -914,10 +914,6 @@ function DesktopRooms() {
 
   return (
     <>
-      <PageHead
-        title="房态盘"
-      />
-
       <div className="filter-bar">
         <Segmented
           value={view}

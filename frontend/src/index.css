@@ -1124,7 +1124,8 @@ textarea.input { height: auto; padding: 12px 14px; resize: vertical; }
    而它高度由内容撑开、自身永不纵向滚动 → 表头跟着页面滚走（38e30d3 的踩坑）。
    纵向滚动回页面后不再需要内联高度，板体的几十行房重新参与正常文档流。 */
 .cal-head-wrap {
-  position: sticky; top: 0; z-index: 3;
+  /* z-index 须高于板体内 sticky 左列（.cal-type-col / .cal-remain-left 为 3），否则纵滚时房型名会盖住日期表头；低于顶栏 35 */
+  position: sticky; top: 0; z-index: 10;
   overflow: hidden; background: var(--bg);
   border: 1px solid var(--hairline-soft); border-bottom: 0;
   border-radius: var(--radius-card) var(--radius-card) 0 0;
