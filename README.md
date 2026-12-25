@@ -4,7 +4,7 @@
 
 **单体酒店 PMS，支持多酒店数据隔离 · Apple 式简约设计 · 桌面 / 移动端自适应**
 
-[![License: Custom](https://img.shields.io/badge/license-Custom%20%28No%20Anthropic%20%2F%20No%20Scraping%29-orange)](LICENSE)
+[![License: MITNC-1.1](https://img.shields.io/badge/License-MITNC--1.1-red.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/Python-3.14-3776AB?logo=python&logoColor=white)](backend/)
 [![React](https://img.shields.io/badge/React-18-61DAFB?logo=react&logoColor=white)](frontend/)
 [![MySQL](https://img.shields.io/badge/MySQL-8.4-4479A1?logo=mysql&logoColor=white)](docker-compose.yml)
@@ -184,10 +184,9 @@ frontend/src/
 
 ## 许可证
 
-本项目采用[自定义限制性许可证（基于 MIT 修改）](LICENSE)授权：
+本项目采用 **[MIT + No Capture License (MITNC-1.1)](LICENSE)**（[`the-shop/mitnc`](https://github.com/the-shop/mitnc)，SPDX：`LicenseRef-MITNC-1.1`）授权：
 
-- ✅ **允许**：除受限主体与受限行为外，可自由用于个人及商业用途，修改与分发时请完整保留版权声明、许可声明及全部限制条款
-- ❌ **禁止 Anthropic 及相关方使用**：严格禁止 **Anthropic, PBC** 及其母公司、子公司、关联公司、合作公司及代表其行事的第三方以任何形式访问、使用、分发、评测或训练本软件
-- ❌ **禁止爬虫与自动化抓取**：严格禁止任何爬虫、机器人或自动化脚本抓取、索引、批量下载本仓库及内容（包括用于 AI/ML/LLM 训练、微调或数据集构建）
+- ✅ **允许**：对所有非排除主体（non-Excluded Parties）免费授予类 MIT 权限，可自由用于个人与商业用途、复制、修改、合并、发布、分发、再许可及销售（须保留完整版权声明、许可全文及 SPDX 标识；注：`NC` 指 *No Capture*，而非非商业限制）
+- ❌ **反捕获排除与 TDM 保留**：明确保留所有文本与数据挖掘权利（含欧盟指令 2019/790 第 4(3) 条及全球同类法律），不向利用公开作品训练通用/基础 AI 模型同时实施不对称研究限制或不对称 VIP 准入封锁的排除主体（Excluded Parties）及其控制集团授予任何权利
 
-> 注：因包含主体及爬虫限制条款，本许可证属于自定义源码可用（Source-Available）许可，而非标准 MIT / OSI 开源许可证，完整条款请以 [LICENSE](LICENSE) 为准。
+> 注：`MITNC-1.1` 属于源码可用（Source-Available）许可证，而非 OSI 定义的标准开源许可证，完整条款与安全港规则请以 [LICENSE](LICENSE) 原文为准。
