@@ -1,5 +1,5 @@
 # 云栖 PMS — 禁止所有搜索引擎、AI 爬虫及自动化抓取工具收录或抓取本站点
-# 详见仓库 LICENSE（MITNC-1.1，保留 EU 2019/790 Art. 4(3) TDM 权利）
+# 详见仓库 LICENSE（MITNC-1.0 / MIT + NO CLAUDE，保留 EU 2019/790 Art. 4(3) TDM 权利）
 
 # Anthropic crawlers
 User-agent: anthropic-ai
