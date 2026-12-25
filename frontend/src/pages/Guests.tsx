@@ -134,10 +134,10 @@ export default function Guests() {
                   onClick={() => setEditFor(g)}
                 >编辑档案</button>
               </div>
-              <div className="grid-3 mt-16">
-                <div className="card stat" style={{ padding: '14px 16px' }}><div className="stat-label">历史入住</div><div className="stat-value" style={{ fontSize: 22 }}>{g.stay_count}</div></div>
-                <div className="card stat" style={{ padding: '14px 16px' }}><div className="stat-label">累计消费</div><div className="stat-value" style={{ fontSize: 22 }}>{fmtMoney(g.total_spend)}</div></div>
-                <div className="card stat" style={{ padding: '14px 16px' }}><div className="stat-label">最近入住</div><div className="stat-value" style={{ fontSize: 22 }}>{g.last_stay ? md(g.last_stay) : '—'}</div></div>
+              <div className="guest-stats mt-16">
+                <div className="card stat"><div className="stat-label">历史入住</div><div className="stat-value">{g.stay_count}</div></div>
+                <div className="card stat"><div className="stat-label">累计消费</div><div className="stat-value" title={fmtMoney(g.total_spend)}>{fmtMoney(g.total_spend)}</div></div>
+                <div className="card stat"><div className="stat-label">最近入住</div><div className="stat-value">{g.last_stay ? md(g.last_stay) : '—'}</div></div>
               </div>
               <div className="section-sub mt-24" style={{ marginBottom: 6 }}>身份信息</div>
               <div className="list" style={{ border: '1px solid var(--hairline-soft)', borderRadius: 14, overflow: 'hidden' }}>

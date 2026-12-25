@@ -330,7 +330,7 @@ a.topbar-icon:hover { text-decoration: none; }
 
 .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; }
 .stats.stats-2 { grid-template-columns: repeat(2, 1fr); }
-.stat { padding: 20px 24px; }
+.stat { padding: 20px 24px; min-width: 0; }
 .stat-btn {
   display: block; width: 100%; text-align: left; font: inherit; color: inherit;
   cursor: pointer;
@@ -694,8 +694,9 @@ textarea.input { height: auto; padding: 12px 14px; resize: vertical; }
   .captcha-track.is-resetting .captcha-handle { transition: none; }
 }
 
-.search { position: relative; min-width: 220px; flex: 1; max-width: 320px; }
-.search .input { padding-left: 38px; height: 40px; }
+.search { position: relative; min-width: 240px; flex: 1; max-width: 360px; }
+.search .input { padding-left: 14px; height: 40px; }
+.search:has(svg) .input { padding-left: 38px; }
 .search svg {
   position: absolute; left: 13px; top: 50%; transform: translateY(-50%);
   width: 16px; height: 16px; color: var(--text-tertiary); pointer-events: none;
@@ -1014,6 +1015,10 @@ textarea.input { height: auto; padding: 12px 14px; resize: vertical; }
 .mb-24 { margin-bottom: 24px; }
 .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
 .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+/* 客户档案抽屉 3 指标卡：中间「累计消费」列加宽，避免万元级金额溢出边框 */
+.guest-stats { display: grid; grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.55fr) minmax(0, 0.9fr); gap: 10px; }
+.guest-stats .stat { padding: 12px 12px; min-width: 0; overflow: hidden; }
+.guest-stats .stat-value { font-size: 18px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .flex-between { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 
 .toast {
@@ -1807,6 +1812,7 @@ textarea.input { height: auto; padding: 12px 14px; resize: vertical; }
   .stat-value { font-size: 26px; }
   .form-row { grid-template-columns: 1fr; }
   .grid-2, .grid-3 { grid-template-columns: 1fr; }
+  .guest-stats .stat-value { font-size: 16px; }
   .filter-bar .search { max-width: none; }
   .rooms-search { width: 100%; margin-left: 0; }
   .rooms-search-pop { left: 0; right: 0; width: auto; }
