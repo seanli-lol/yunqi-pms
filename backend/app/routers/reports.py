@@ -2,6 +2,7 @@
 from datetime import date, datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel
 from sqlalchemy import case as sa_case, func as sa_func, or_
 from sqlalchemy.orm import Session
 
@@ -9,9 +10,11 @@ from app.db import get_db
 from app.deps import can_access_hotel, get_current_user, money, require_roles, resolve_hotel_id
 from app.models import (Channel, FolioItem, Guest, OperationLog,
                         Payment, Reservation, Room, RoomType, User)
+from app.services.report_insights import enhance_insight_response, get_insight_snapshot_response
 
 router = APIRouter(prefix="/api", tags=["reports"])
 _REPORT_ROLES = ("platform_admin", "admin", "receptionist")
+_INSIGHT_ROLES = ("platform_admin", "admin")
 _MAX_RANGE_DAYS = 366
 # 经营报表有效订单状态（与行业 PMS / 订单来了对齐：统计已确认预订、在住、已离店，排除待确认/已取消/未到店）
 _REPORT_STATUSES = ("confirmed", "checked_in", "checked_out")
@@ -296,6 +299,43 @@ def reports_room_types(from_date: str | None = None, to_date: str | None = None,
     days = (to - frm).days + 1
     agg = _aggregate_report(db, hid, frm, to)
     return _build_room_types(db, hid, agg, days)
+
+
+class InsightEnhanceBody(BaseModel):
+    from_date: str | None = None
+    to_date: str | None = None
+    force: bool = False
+    hotel_id: int | None = None
+
+
+@router.get("/reports/insights/snapshot")
+def reports_insights_snapshot(
+    from_date: str | None = None,
+    to_date: str | None = None,
+    hotel_id: int | None = None,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """经营解读阶段一（秒开）：仅限管理员/超管；返回全维度体检数据 + 规则初诊（或命中的 AI 缓存）。"""
+    require_roles(user, _INSIGHT_ROLES, "仅管理员可查看经营解读与指导")
+    hid = resolve_hotel_id(db, user, hotel_id)
+    frm, to = _range_params(from_date, to_date)
+    return get_insight_snapshot_response(db, hid, frm, to)
+
+
+@router.post("/reports/insights/enhance")
+def reports_insights_enhance(
+    body: InsightEnhanceBody,
+    hotel_id: int | None = None,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """经营解读阶段二（AI 增强 / 强制重生成）：仅限管理员/超管；超时或未配置自动降级内置规则。"""
+    require_roles(user, _INSIGHT_ROLES, "仅管理员可查看经营解读与指导")
+    target_hid = body.hotel_id if body.hotel_id is not None else hotel_id
+    hid = resolve_hotel_id(db, user, target_hid)
+    frm, to = _range_params(body.from_date, body.to_date)
+    return enhance_insight_response(db, hid, frm, to, force=body.force)
 
 
 @router.get("/reports/day")

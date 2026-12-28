@@ -373,6 +373,111 @@ export interface ReportOverview {
   trends: { date: string; occupancy: number; revenue: number; revenue_room: number; revenue_other: number }[]
   room_types: { room_type_id: number; name: string; rooms: number; occupancy: number; adr: number; revenue: number }[]
 }
+export interface ReportInsightKpi {
+  key: 'occupancy' | 'adr' | 'revpar' | 'revenue'
+  label: string
+  value_text: string
+  status: 'good' | 'warn' | 'risk' | 'neutral'
+  plain_meaning: string
+  diagnosis: string
+}
+export interface ReportInsightHighlight {
+  type: 'positive' | 'warning' | 'risk'
+  title: string
+  detail: string
+}
+export interface ReportInsightAction {
+  priority: 'high' | 'medium' | 'low'
+  category: string
+  title: string
+  detail: string
+  expected_impact: string
+}
+export interface ReportInsightReport {
+  health: 'good' | 'warn' | 'risk' | 'empty'
+  health_label: string
+  headline: string
+  summary: string
+  kpi_explainers: ReportInsightKpi[]
+  highlights: ReportInsightHighlight[]
+  actions: ReportInsightAction[]
+  copy_text: string
+}
+export interface ReportInsightSnapshot {
+  fingerprint: string
+  context: {
+    hotel_name: string
+    city: string
+    total_rooms: number
+    from_date: string
+    to_date: string
+    days: number
+    is_single_day: boolean
+    has_data: boolean
+  }
+  current: {
+    occupancy: number; adr: number; revpar: number
+    revenue_total: number; revenue_room: number; revenue_other: number
+    sold_nights: number; available_nights: number; days: number; rooms: number
+  }
+  vs_previous: {
+    from_date: string; to_date: string
+    occupancy: number; adr: number; revpar: number; revenue_total: number; sold_nights: number
+    occupancy_diff: number; adr_pct: number | null; revpar_pct: number | null; revenue_pct: number | null
+  }
+  baseline_30d: {
+    from_date: string; to_date: string
+    occupancy: number; adr: number; revpar: number; daily_avg_revenue: number
+    occupancy_diff: number; adr_pct: number | null; revpar_pct: number | null
+  }
+  baseline_7d: {
+    from_date: string; to_date: string
+    occupancy: number; adr: number; revpar: number; daily_avg_revenue: number
+    occupancy_diff: number; adr_pct: number | null; revpar_pct: number | null
+  } | null
+  avg_discount_rate: number | null
+  room_types: {
+    room_type_id: number; name: string; rooms: number; base_price: number
+    sold_nights: number; occupancy: number; adr: number; revpar: number
+    revenue: number; revenue_share_pct: number; discount_rate: number | null
+  }[]
+  channels: {
+    name: string; is_ota: boolean; orders: number; sold_nights: number
+    revenue: number; adr: number; nights_share_pct: number; revenue_share_pct: number
+  }[]
+  ota_share_pct: number
+  ota_revenue_share_pct: number
+  stay_structure: {
+    overnight_nights: number; hourly_orders: number; hourly_nights: number
+    overnight_revenue: number; hourly_revenue: number; hourly_revenue_share_pct: number
+    avg_los: number; avg_lead_days: number
+    unique_guests: number; repeat_guests: number; repeat_guest_rate_pct: number
+  }
+  week_pattern: {
+    source: 'period' | 'baseline_30d'
+    weekday_days: number; weekend_days: number
+    weekday_occ: number; weekend_occ: number; occ_gap: number
+    weekday_adr: number; weekend_adr: number; adr_gap: number
+  } | null
+  risks: {
+    total_booked: number; cancelled_count: number; cancel_rate_pct: number
+    no_show_count: number; no_show_rate_pct: number
+    unpaid_count: number; unpaid_amount: number
+    refund_count: number; refund_amount: number
+    maintenance_rooms: number; maintenance_pct: number
+  }
+}
+export interface ReportInsightResponse {
+  source: 'ai' | 'rule'
+  cached: boolean
+  llm_enabled: boolean
+  can_enhance: boolean
+  model: string | null
+  generated_at: string
+  fallback_reason: string | null
+  report: ReportInsightReport
+  snapshot: ReportInsightSnapshot
+}
 export interface OpLog { id: number; time: string; action: string; summary: string; operator: string }
 /** 钟点房到时提醒行（GET /api/reservations/overtime，30s 轮询；按超时降序） */
 export interface HourlyOvertimeItem {

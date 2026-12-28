@@ -142,3 +142,21 @@ ROLE_LABELS = {
     "receptionist": "前台",
     "housekeeper": "客房部",
 }
+
+# ---- 大模型经营解读（可选：兼容 OpenAI Chat Completions 协议，如 DeepSeek/通义千问/豆包/OpenAI）----
+# 留空时自动降级为内置规则诊断引擎，零外部依赖即可正常使用
+LLM_BASE_URL = os.environ.get("LLM_BASE_URL", "").strip().rstrip("/")
+LLM_API_KEY = os.environ.get("LLM_API_KEY", "").strip()
+LLM_MODEL = os.environ.get("LLM_MODEL", "").strip()
+try:
+    LLM_TIMEOUT_SECONDS = max(3.0, min(90.0, float(os.environ.get("LLM_TIMEOUT_SECONDS", "25"))))
+except ValueError:
+    LLM_TIMEOUT_SECONDS = 25.0
+try:
+    LLM_RATE_LIMIT_PER_HOUR = max(1, int(os.environ.get("LLM_RATE_LIMIT_PER_HOUR", "30")))
+except ValueError:
+    LLM_RATE_LIMIT_PER_HOUR = 30
+try:
+    LLM_REGEN_COOLDOWN_SECONDS = max(0, int(os.environ.get("LLM_REGEN_COOLDOWN_SECONDS", "15")))
+except ValueError:
+    LLM_REGEN_COOLDOWN_SECONDS = 15

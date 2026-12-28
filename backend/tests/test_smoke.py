@@ -3152,4 +3152,196 @@ def test_dashboard_today_yesterday_occupancy_and_room_types():
     assert client.post(f"/api/reservations/{rid_tb}/cancel", headers=h).status_code == 200
 
 
+def test_report_insights_rbac_rule_and_llm_hybrid(monkeypatch):
+    """经营解读与指导回归：仅管理员/超管权限 + 口径同源 + 空周期拦截 + 大模型脱敏/缓存/降级"""
+    import json as _json
+    from datetime import date, timedelta
+    import httpx
+    from app import config as app_config
+    from app.routers.auth import _login_attempts
+    from app.services.report_insights import clear_insight_caches
+
+    _login_attempts.clear()
+    clear_insight_caches()
+
+    h_staff = _headers(_login("zhouqi")["token"])
+    h_admin = _headers(_login("wanglin")["token"])
+    h_super = _headers(_login("admin")["token"])
+
+    today = date.today()
+    frm = (today - timedelta(days=6)).isoformat()
+    to = today.isoformat()
+
+    # 1) RBAC：前台被 403 拦截，管理员与超管可访问
+    assert client.get(
+        f"/api/reports/insights/snapshot?from_date={frm}&to_date={to}", headers=h_staff
+    ).status_code == 403
+    assert client.post(
+        "/api/reports/insights/enhance", headers=h_staff, json={"from_date": frm, "to_date": to}
+    ).status_code == 403
+
+    # 2) 未配置大模型时：毫秒级规则诊断，且当期核心口径与 /api/reports/summary 100% 同源
+    monkeypatch.setattr(app_config, "LLM_BASE_URL", "")
+    monkeypatch.setattr(app_config, "LLM_API_KEY", "")
+    monkeypatch.setattr(app_config, "LLM_MODEL", "")
+
+    snap_r = client.get(
+        f"/api/reports/insights/snapshot?from_date={frm}&to_date={to}", headers=h_admin
+    )
+    assert snap_r.status_code == 200, snap_r.text
+    snap_data = snap_r.json()
+    summary = client.get(f"/api/reports/summary?from_date={frm}&to_date={to}", headers=h_admin).json()
+    assert snap_data["source"] == "rule"
+    assert snap_data["llm_enabled"] is False
+    assert snap_data["can_enhance"] is False
+    assert snap_data["snapshot"]["current"]["occupancy"] == summary["occupancy"]
+    assert snap_data["snapshot"]["current"]["adr"] == summary["adr"]
+    assert snap_data["snapshot"]["current"]["revpar"] == summary["revpar"]
+    assert snap_data["snapshot"]["current"]["revenue_total"] == summary["revenue_total"]
+    assert len(snap_data["report"]["kpi_explainers"]) == 4
+    assert len(snap_data["report"]["actions"]) >= 1
+    assert "经营解读" in snap_data["report"]["copy_text"]
+
+    # 单日（今天）自动带出 baseline_7d 与 baseline_30d
+    one_r = client.get(
+        f"/api/reports/insights/snapshot?from_date={to}&to_date={to}", headers=h_admin
+    )
+    assert one_r.status_code == 200
+    assert one_r.json()["snapshot"]["context"]["is_single_day"] is True
+    assert one_r.json()["snapshot"]["baseline_7d"] is not None
+    assert one_r.json()["snapshot"]["baseline_30d"] is not None
+
+    # 超管可指定 hotel_id 跨店解读
+    super_r = client.get(
+        f"/api/reports/insights/snapshot?from_date={frm}&to_date={to}&hotel_id=1", headers=h_super
+    )
+    assert super_r.status_code == 200
+
+    # 3) 无数据未来周期：返回 empty，且即便配了大模型也不触发 can_enhance / 不发外部请求
+    monkeypatch.setattr(app_config, "LLM_BASE_URL", "https://mock-llm.local/v1")
+    monkeypatch.setattr(app_config, "LLM_API_KEY", "sk-test-secret")
+    monkeypatch.setattr(app_config, "LLM_MODEL", "mock-model")
+    monkeypatch.setattr(app_config, "LLM_REGEN_COOLDOWN_SECONDS", 15)
+    monkeypatch.setattr(app_config, "LLM_RATE_LIMIT_PER_HOUR", 20)
+
+    empty_day = (today + timedelta(days=180)).isoformat()
+    empty_r = client.get(
+        f"/api/reports/insights/snapshot?from_date={empty_day}&to_date={empty_day}", headers=h_admin
+    )
+    assert empty_r.status_code == 200
+    assert empty_r.json()["report"]["health"] == "empty"
+    assert empty_r.json()["can_enhance"] is False
+
+    # 4) 混合大模型流：脱敏校验 + 锁死真实 KPI 数字 + 指纹缓存 + 冷却 + 故障降级
+    calls: list[dict] = []
+
+    class _FakeResp:
+        def __init__(self, payload: dict):
+            self._payload = payload
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return self._payload
+
+    orig_post = httpx.Client.post
+
+    def _fake_post(self, url, headers=None, json=None, **kwargs):
+        if not str(url).startswith("https://mock-llm.local"):
+            return orig_post(self, url, headers=headers, json=json, **kwargs)
+        calls.append({"url": url, "headers": headers, "json": json})
+        ai_json = {
+            "health": "good",
+            "health_label": "经营良好",
+            "headline": "AI 测试结论：近 7 天出租率稳健，爆款房型有提价空间。",
+            "summary": "整体量价表现健康，建议周末小幅提价。",
+            "kpi_explainers": [
+                {"key": "occupancy", "status": "good", "plain_meaning": "卖房比例高", "diagnosis": "表现不错"},
+                {"key": "adr", "status": "good", "plain_meaning": "成交均价", "diagnosis": "价格合理"},
+                {"key": "revpar", "status": "good", "plain_meaning": "单房真实产出", "diagnosis": "效率稳健"},
+                {"key": "revenue", "status": "good", "plain_meaning": "总营业额", "diagnosis": "入账稳定"},
+            ],
+            "highlights": [{"type": "positive", "title": "出租稳定", "detail": "核心房型表现突出"}],
+            "actions": [{
+                "priority": "high",
+                "category": "定价调价",
+                "title": "周末小幅试探提价 ¥15",
+                "detail": "周五周六余房紧张时上调 ¥15。",
+                "expected_impact": "直接提升单房毛利。",
+            }],
+        }
+        return _FakeResp({"choices": [{"message": {"content": _json.dumps(ai_json, ensure_ascii=False)}}]})
+
+    monkeypatch.setattr(httpx.Client, "post", _fake_post)
+
+    # 阶段一：未命中缓存 → 返回规则版且 can_enhance=True
+    s1 = client.get(
+        f"/api/reports/insights/snapshot?from_date={frm}&to_date={to}", headers=h_admin
+    ).json()
+    assert s1["source"] == "rule"
+    assert s1["can_enhance"] is True
+
+    # 阶段二：调大模型增强 → 返回 AI 版
+    e1 = client.post(
+        "/api/reports/insights/enhance", headers=h_admin, json={"from_date": frm, "to_date": to, "force": False}
+    )
+    assert e1.status_code == 200, e1.text
+    e1_data = e1.json()
+    assert e1_data["source"] == "ai"
+    assert e1_data["cached"] is False
+    assert e1_data["model"] == "mock-model"
+    assert e1_data["report"]["headline"].startswith("AI 测试结论")
+    # 锁定真实 KPI 展示值不被模型改写
+    occ_kpi = next(k for k in e1_data["report"]["kpi_explainers"] if k["key"] == "occupancy")
+    assert occ_kpi["value_text"] == f"{summary['occupancy']}%"
+    assert len(calls) == 1
+    # 严禁向外部大模型透传客人姓名或手机号等 PII
+    sent_text = _json.dumps(calls[0]["json"], ensure_ascii=False)
+    assert "李强" not in sent_text
+    assert "138" not in sent_text
+
+    # 再次访问阶段一：直接命中 AI 缓存（不重复调用大模型）
+    s2 = client.get(
+        f"/api/reports/insights/snapshot?from_date={frm}&to_date={to}", headers=h_admin
+    ).json()
+    assert s2["source"] == "ai"
+    assert s2["cached"] is True
+    assert s2["can_enhance"] is False
+    assert len(calls) == 1
+
+    # 强制重生成连续触发冷却：第 1 次放行，紧接着第 2 次命中冷却并保住缓存
+    e_force1 = client.post(
+        "/api/reports/insights/enhance", headers=h_admin, json={"from_date": frm, "to_date": to, "force": True}
+    ).json()
+    assert e_force1["source"] == "ai"
+    assert len(calls) == 2
+
+    e_force2 = client.post(
+        "/api/reports/insights/enhance", headers=h_admin, json={"from_date": frm, "to_date": to, "force": True}
+    ).json()
+    assert e_force2["source"] == "ai"
+    assert e_force2["cached"] is True
+    assert "频繁" in (e_force2["fallback_reason"] or "")
+    assert len(calls) == 2
+
+    # 大模型异常时自动平滑降级为内置规则诊断（不抛 500）
+    clear_insight_caches()
+
+    def _boom_post(self, url, **kwargs):
+        if not str(url).startswith("https://mock-llm.local"):
+            return orig_post(self, url, **kwargs)
+        raise httpx.TimeoutException("timeout")
+
+    monkeypatch.setattr(httpx.Client, "post", _boom_post)
+    e_fail = client.post(
+        "/api/reports/insights/enhance", headers=h_admin, json={"from_date": frm, "to_date": to, "force": False}
+    )
+    assert e_fail.status_code == 200
+    assert e_fail.json()["source"] == "rule"
+    assert "降级" in (e_fail.json()["fallback_reason"] or "") or "切换" in (e_fail.json()["fallback_reason"] or "")
+    clear_insight_caches()
+
+
+
 

@@ -73,6 +73,12 @@ services:
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:?请在 .env 中设置 ADMIN_PASSWORD（至少 8 位且非 123456）}
       DEMO_ACCOUNTS: ${DEMO_ACCOUNTS:-off}
       CAPTCHA: ${CAPTCHA:-on}
+      LLM_BASE_URL: ${LLM_BASE_URL:-}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_MODEL: ${LLM_MODEL:-}
+      LLM_TIMEOUT_SECONDS: ${LLM_TIMEOUT_SECONDS:-25}
+      LLM_RATE_LIMIT_PER_HOUR: ${LLM_RATE_LIMIT_PER_HOUR:-30}
+      LLM_REGEN_COOLDOWN_SECONDS: ${LLM_REGEN_COOLDOWN_SECONDS:-15}
       TZ: Asia/Shanghai                # 后端 datetime.now() 的「今天」按本地时区，容器缺省 UTC 会错位
     logging:
       driver: json-file

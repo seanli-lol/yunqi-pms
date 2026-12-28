@@ -1,10 +1,13 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
+import { Sparkles } from 'lucide-react'
 import {
   CartesianGrid, Line, LineChart,
   ResponsiveContainer, Tooltip, XAxis, YAxis,
 } from 'recharts'
 import { api, fmtMoney, todayIso, type ReportOverview } from '../api'
+import { useAuth } from '../auth'
+import ReportInsightDrawer from '../components/ReportInsightDrawer'
 import { DateRangeInput, DateRangePopover, useDateRangePicker } from '../datePicker'
 import { PageHead, Segmented, Spinner, useToast } from '../ui'
 
@@ -34,6 +37,9 @@ function shiftDays(iso: string, n: number): string {
 
 export default function Reports() {
   const toast = useToast()
+  const { user, activeHotelId } = useAuth()
+  const canViewInsight = user?.role === 'platform_admin' || user?.role === 'admin'
+  const [insightOpen, setInsightOpen] = useState(false)
   const today = todayIso()
   const yesterday = shiftDays(today, -1)
   const [preset, setPreset] = useState<Preset>('yesterday')
@@ -71,7 +77,7 @@ export default function Reports() {
   })()
 
   const overview = useQuery({
-    queryKey: ['rep-overview', range.from, range.to],
+    queryKey: ['rep-overview', activeHotelId, range.from, range.to],
     queryFn: () => api.get<ReportOverview>(`/api/reports/overview?from_date=${range.from}&to_date=${range.to}`),
   })
   const summaryData = overview.data?.summary
@@ -94,6 +100,16 @@ export default function Reports() {
               ]}
               onChange={(v) => setPreset(v as Preset)}
             />
+            {canViewInsight && (
+              <button
+                type="button"
+                className="btn btn-primary btn-sm insight-trigger-btn"
+                onClick={() => setInsightOpen(true)}
+              >
+                <Sparkles size={14} />
+                经营解读
+              </button>
+            )}
           </>
         }
       />
@@ -258,6 +274,16 @@ export default function Reports() {
           </table>
         </div>
       </div>
+
+      {canViewInsight && (
+        <ReportInsightDrawer
+          open={insightOpen}
+          onClose={() => setInsightOpen(false)}
+          fromDate={range.from}
+          toDate={range.to}
+          periodLabel={range.label}
+        />
+      )}
 
     </>
   )
