@@ -841,9 +841,10 @@ textarea.input { height: auto; padding: 12px 14px; resize: vertical; }
 .danger-note b { font-weight: 600; }
 .danger-note ul { margin: 6px 0 0; padding-left: 18px; list-style: disc; }
 .danger-note li { margin-top: 4px; }
-.overlay.drawer-wrap { display: block; padding: 0; }
+.overlay.drawer-wrap { display: block; padding: 0; height: 100%; height: 100dvh; overflow: hidden; }
 .drawer {
   position: absolute; top: 0; right: 0; bottom: 0; width: min(460px, 100%);
+  height: 100%; overflow: hidden;
   background: var(--bg); box-shadow: var(--shadow-pop);
   display: flex; flex-direction: column;
   transform: translateX(100%); transition: transform .3s var(--ease);
@@ -2103,7 +2104,9 @@ textarea.input { height: auto; padding: 12px 14px; resize: vertical; }
 .insight-body {
   padding: 18px 20px 24px;
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
 }
 .insight-stack {
   display: flex;
@@ -2460,7 +2463,8 @@ textarea.input { height: auto; padding: 12px 14px; resize: vertical; }
 }
 
 .insight-foot-wrap {
-  padding: 12px 18px !important;
+  padding: 12px 18px calc(12px + env(safe-area-inset-bottom, 0px)) !important;
+  flex-shrink: 0;
 }
 .insight-foot {
   width: 100%;
@@ -2499,6 +2503,10 @@ textarea.input { height: auto; padding: 12px 14px; resize: vertical; }
   max-height: 68vh;
   overflow-y: auto;
 }
+.insight-img-preview-wrap.is-mobile {
+  max-height: none;
+  overflow-y: visible;
+}
 .insight-img-preview {
   display: block;
   width: 100%;
@@ -2513,7 +2521,9 @@ textarea.input { height: auto; padding: 12px 14px; resize: vertical; }
   .insight-mini-grid {
     grid-template-columns: 1fr;
   }
-  .insight-head { padding: 14px 16px 12px; }
+  .insight-head { padding: 10px 16px 12px; }
   .insight-body { padding: 14px 16px 20px; }
-  .insight-foot-wrap { padding: 10px 14px !important; }
+  .insight-foot-wrap { padding: 10px 14px calc(12px + env(safe-area-inset-bottom, 0px)) !important; }
+  .insight-foot-actions { width: 100%; margin-left: 0; flex-wrap: wrap; }
+  .insight-foot-actions .btn { flex: 1 1 auto; justify-content: center; }
 }

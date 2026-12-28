@@ -7,6 +7,8 @@ import {
   api, fmtMoney, type ReportInsightKpi, type ReportInsightResponse,
 } from '../api'
 import { useAuth } from '../auth'
+import { BottomSheet } from '../mobile/BottomSheet'
+import { useIsMobileApp } from '../mobile/platform'
 import { Badge, Dialog, Drawer, Spinner, useToast } from '../ui'
 import { renderInsightCardImage, type InsightImageResult } from '../utils/insightCardImage'
 
@@ -94,6 +96,7 @@ const PRIO_BADGE: Record<string, { color: 'red' | 'blue' | 'gray'; label: string
 export default function ReportInsightDrawer({ open, onClose, fromDate, toDate, periodLabel }: Props) {
   const toast = useToast()
   const { activeHotelId } = useAuth()
+  const isMobile = useIsMobileApp()
   const [data, setData] = useState<ReportInsightResponse | null>(null)
   const [loading, setLoading] = useState(false)
   const [enhancing, setEnhancing] = useState(false)
@@ -282,17 +285,38 @@ export default function ReportInsightDrawer({ open, onClose, fromDate, toDate, p
     </div>
   ) : undefined
 
-  return (
+  const mobileFoot = data ? (
     <>
-      <Drawer
-        open={open}
-        onClose={onClose}
-        lg
-        head={head}
-        bodyClass="insight-body"
-        foot={foot}
-        footClass="insight-foot-wrap"
+      <button type="button" className="btn btn-ghost btn-sm" onClick={handleCopy}>
+        <Copy size={13} />
+        复制文字
+      </button>
+      <button
+        type="button"
+        className="btn btn-primary btn-sm grow"
+        disabled={imgBusy || loading}
+        onClick={handleGenerateImage}
       >
+        <ImageIcon size={13} />
+        {imgBusy ? '生成中…' : '生成解读图'}
+      </button>
+      {data.llm_enabled && snap?.context.has_data && (
+        <button
+          type="button"
+          className="btn btn-ghost btn-sm"
+          disabled={enhancing || loading}
+          onClick={handleRegenerate}
+          aria-label="重新生成"
+        >
+          <RefreshCw size={13} className={enhancing ? 'insight-spin' : undefined} />
+          {enhancing ? '生成中' : '重生成'}
+        </button>
+      )}
+    </>
+  ) : undefined
+
+  const content = (
+    <>
       {loading && <Spinner />}
 
       {!loading && error && (
@@ -537,6 +561,66 @@ export default function ReportInsightDrawer({ open, onClose, fromDate, toDate, p
           </section>
         </div>
       )}
+    </>
+  )
+
+  if (isMobile) {
+    return (
+      <>
+        <BottomSheet
+          open={open}
+          onClose={onClose}
+          head={head}
+          foot={mobileFoot}
+        >
+          {content}
+        </BottomSheet>
+
+        <BottomSheet
+          open={!!imgPreview}
+          onClose={() => setImgPreview(null)}
+          layer2
+          title="经营解读一图看懂"
+          sub="可点击保存/复制，也可长按图片直接保存发微信"
+          foot={
+            <>
+              <button type="button" className="btn btn-ghost btn-sm" onClick={handleCopyImage}>
+                <Copy size={13} />
+                复制图片
+              </button>
+              <button type="button" className="btn btn-primary btn-sm grow" onClick={handleDownloadImage}>
+                <Download size={13} />
+                保存图片
+              </button>
+            </>
+          }
+        >
+          {imgPreview && (
+            <div className="insight-img-preview-wrap is-mobile">
+              <img
+                src={imgPreview.dataUrl}
+                alt="经营解读简报图"
+                className="insight-img-preview"
+              />
+            </div>
+          )}
+        </BottomSheet>
+      </>
+    )
+  }
+
+  return (
+    <>
+      <Drawer
+        open={open}
+        onClose={onClose}
+        lg
+        head={head}
+        bodyClass="insight-body"
+        foot={foot}
+        footClass="insight-foot-wrap"
+      >
+        {content}
       </Drawer>
 
       <Dialog
