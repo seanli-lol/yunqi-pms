@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
-  AlertTriangle, CheckCircle2, ChevronDown, ChevronUp, Copy,
-  Info, Lightbulb, RefreshCw, ShieldAlert, Sparkles, X,
+  AlertTriangle, CheckCircle2, ChevronDown, ChevronUp, Copy, Download,
+  Image as ImageIcon, Info, Lightbulb, RefreshCw, ShieldAlert, Sparkles, X,
 } from 'lucide-react'
 import {
   api, fmtMoney, type ReportInsightKpi, type ReportInsightResponse,
 } from '../api'
 import { useAuth } from '../auth'
-import { Badge, Drawer, Spinner, useToast } from '../ui'
+import { Badge, Dialog, Drawer, Spinner, useToast } from '../ui'
+import { renderInsightCardImage, type InsightImageResult } from '../utils/insightCardImage'
 
 interface Props {
   open: boolean
@@ -98,6 +99,8 @@ export default function ReportInsightDrawer({ open, onClose, fromDate, toDate, p
   const [enhancing, setEnhancing] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [showMetrics, setShowMetrics] = useState(false)
+  const [imgPreview, setImgPreview] = useState<InsightImageResult | null>(null)
+  const [imgBusy, setImgBusy] = useState(false)
   const reqSeq = useRef(0)
 
   const loadInsights = useCallback(async () => {
@@ -141,9 +144,11 @@ export default function ReportInsightDrawer({ open, onClose, fromDate, toDate, p
     if (!open) {
       reqSeq.current += 1
       setEnhancing(false)
+      setImgPreview(null)
       return
     }
     setShowMetrics(false)
+    setImgPreview(null)
     loadInsights()
   }, [open, fromDate, toDate, activeHotelId, loadInsights])
 
@@ -175,7 +180,46 @@ export default function ReportInsightDrawer({ open, onClose, fromDate, toDate, p
   const handleCopy = async () => {
     if (!data?.report?.copy_text) return
     const ok = await copyText(data.report.copy_text)
-    toast(ok ? '已复制经营解读摘要，可直接粘贴发微信' : '复制失败，请手动选中复制')
+    toast(ok ? '已复制精简文字摘要，可直接粘贴发微信' : '复制失败，请手动选中复制')
+  }
+
+  const handleGenerateImage = async () => {
+    if (!data || imgBusy) return
+    setImgBusy(true)
+    try {
+      const res = await renderInsightCardImage(data, periodLabel)
+      setImgPreview(res)
+    } catch (e: any) {
+      toast(e?.message || '生成简报图片失败，请稍后重试')
+    } finally {
+      setImgBusy(false)
+    }
+  }
+
+  const handleDownloadImage = () => {
+    if (!imgPreview) return
+    const a = document.createElement('a')
+    a.href = imgPreview.dataUrl
+    a.download = imgPreview.filename
+    document.body.appendChild(a)
+    a.click()
+    document.body.removeChild(a)
+    toast('已保存高清经营解读图片')
+  }
+
+  const handleCopyImage = async () => {
+    if (!imgPreview) return
+    try {
+      const ClipboardItemCtor = (window as any).ClipboardItem
+      if (navigator.clipboard && window.isSecureContext && ClipboardItemCtor) {
+        await navigator.clipboard.write([
+          new ClipboardItemCtor({ 'image/png': imgPreview.blob }),
+        ])
+        toast('已复制图片到剪贴板，可直接粘贴到微信发送')
+        return
+      }
+    } catch { /* fallback below */ }
+    toast('当前浏览器不支持直接复制图片，请点击「保存图片」后发送')
   }
 
   const report = data?.report
@@ -212,12 +256,21 @@ export default function ReportInsightDrawer({ open, onClose, fromDate, toDate, p
       <div className="insight-foot-actions">
         <button type="button" className="btn btn-ghost btn-sm" onClick={handleCopy}>
           <Copy size={13} />
-          复制微信摘要
+          复制文字
+        </button>
+        <button
+          type="button"
+          className="btn btn-primary btn-sm"
+          disabled={imgBusy || loading}
+          onClick={handleGenerateImage}
+        >
+          <ImageIcon size={13} />
+          {imgBusy ? '生成中…' : '生成解读图'}
         </button>
         {data.llm_enabled && snap?.context.has_data && (
           <button
             type="button"
-            className="btn btn-primary btn-sm"
+            className="btn btn-ghost btn-sm"
             disabled={enhancing || loading}
             onClick={handleRegenerate}
           >
@@ -230,15 +283,16 @@ export default function ReportInsightDrawer({ open, onClose, fromDate, toDate, p
   ) : undefined
 
   return (
-    <Drawer
-      open={open}
-      onClose={onClose}
-      lg
-      head={head}
-      bodyClass="insight-body"
-      foot={foot}
-      footClass="insight-foot-wrap"
-    >
+    <>
+      <Drawer
+        open={open}
+        onClose={onClose}
+        lg
+        head={head}
+        bodyClass="insight-body"
+        foot={foot}
+        footClass="insight-foot-wrap"
+      >
       {loading && <Spinner />}
 
       {!loading && error && (
@@ -483,6 +537,38 @@ export default function ReportInsightDrawer({ open, onClose, fromDate, toDate, p
           </section>
         </div>
       )}
-    </Drawer>
+      </Drawer>
+
+      <Dialog
+        open={!!imgPreview}
+        onClose={() => setImgPreview(null)}
+        title="经营解读一图看懂"
+        sub="高清简报卡片，可直接复制粘贴或保存发微信"
+        wide
+        foot={
+          <>
+            <button type="button" className="btn btn-ghost" onClick={() => setImgPreview(null)}>关闭</button>
+            <button type="button" className="btn btn-ghost" onClick={handleCopyImage}>
+              <Copy size={14} />
+              复制图片
+            </button>
+            <button type="button" className="btn btn-primary" onClick={handleDownloadImage}>
+              <Download size={14} />
+              保存图片
+            </button>
+          </>
+        }
+      >
+        {imgPreview && (
+          <div className="insight-img-preview-wrap">
+            <img
+              src={imgPreview.dataUrl}
+              alt="经营解读简报图"
+              className="insight-img-preview"
+            />
+          </div>
+        )}
+      </Dialog>
+    </>
   )
 }

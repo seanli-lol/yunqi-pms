@@ -485,36 +485,29 @@ def build_insight_snapshot(db: Session, hotel_id: int, frm: date, to: date) -> d
 
 
 def _format_copy_text(snapshot: dict[str, Any], report: dict[str, Any], source: str) -> str:
-    """排版整齐的纯文本摘要，方便酒店老板一键复制发微信给店长或合伙人。"""
+    """精简版纯文本经营速览，一眼看清核心指标、重点结论与下一步动作，方便直接发微信。"""
     ctx = snapshot["context"]
     curr = snapshot["current"]
     period = ctx["from_date"] if ctx["is_single_day"] else f"{ctx['from_date']} 至 {ctx['to_date']}（{ctx['days']}天）"
-    tag = "AI 深度解读" if source == "ai" else "规则诊断"
+    tag = "AI 解读" if source == "ai" else "规则解读"
     lines = [
-        f"【{ctx['hotel_name'] or '酒店'} · 经营解读（{tag}）】",
-        f"统计周期：{period}",
-        f"经营状态：{report['health_label']}",
-        f"核心结论：{report['headline']}",
-        "",
-        "一、核心数据",
-        f"• 平均入住率：{curr['occupancy']}%（已售 {curr['sold_nights']:g} / 可售 {curr['available_nights']} 间夜）",
-        f"• 平均房价 ADR：{_fmt_money(curr['adr'])}",
-        f"• 每间可售房收入 RevPAR：{_fmt_money(curr['revpar'])}",
-        f"• 期内总营收：{_fmt_money(curr['revenue_total'])}（房费 {_fmt_money(curr['revenue_room'])}，其他 {_fmt_money(curr['revenue_other'])}）",
+        f"【{ctx['hotel_name'] or '酒店'} · 经营解读（{tag}）】{period}",
+        f"{report['health_label']}｜{report['headline']}",
+        f"📊 入住率 {curr['occupancy']}% · 均价 {_fmt_money(curr['adr'])} · RevPAR {_fmt_money(curr['revpar'])} · 营收 {_fmt_money(curr['revenue_total'])}",
     ]
     if report.get("highlights"):
         lines.append("")
-        lines.append("二、重点发现")
+        lines.append("重点发现")
         icon_map = {"positive": "✅", "warning": "⚠️", "risk": "🚨"}
-        for item in report["highlights"][:5]:
+        for item in report["highlights"][:3]:
             lines.append(f"{icon_map.get(item.get('type', ''), '•')} {item['title']}：{item['detail']}")
     if report.get("actions"):
         lines.append("")
-        lines.append("三、下一步建议")
+        lines.append("接下来马上做")
         prio_map = {"high": "高优先", "medium": "建议做", "low": "可关注"}
-        for idx, act in enumerate(report["actions"][:5], 1):
+        for idx, act in enumerate(report["actions"][:3], 1):
             p = prio_map.get(act.get("priority", ""), "建议")
-            lines.append(f"{idx}. [{p}·{act.get('category', '经营')}] {act['title']}：{act['detail']}")
+            lines.append(f"{idx}. [{p}] {act['title']}：{act['detail']}")
     return "\n".join(lines)
 
 
@@ -932,56 +925,72 @@ def build_rule_report(snapshot: dict[str, Any]) -> dict[str, Any]:
             "expected_impact": "形成稳定的收益管理节奏，避免频繁瞎调价。",
         })
 
+    prio_rank = {"high": 0, "medium": 1, "low": 2}
+    actions_sorted = sorted(actions, key=lambda a: prio_rank.get(a.get("priority", "medium"), 1))[:3]
+
+    # 精选最多 3 条最关键发现：优先保 1 条最紧迫风险/提醒 + 1 条亮点，再补最靠前的条目
+    picked_highlights: list[dict[str, str]] = []
+    for want in ("risk", "positive", "warning"):
+        for h in highlights:
+            if h["type"] == want and h not in picked_highlights:
+                picked_highlights.append(h)
+                break
+    for h in highlights:
+        if len(picked_highlights) >= 3:
+            break
+        if h not in picked_highlights:
+            picked_highlights.append(h)
+
     report = {
         "health": health,
         "health_label": health_label,
         "headline": headline,
         "summary": summary,
         "kpi_explainers": kpi_explainers,
-        "highlights": highlights[:6],
-        "actions": actions[:5],
+        "highlights": picked_highlights[:3],
+        "actions": actions_sorted,
     }
     report["copy_text"] = _format_copy_text(snapshot, report, "rule")
     return report
 
 
-_SYSTEM_PROMPT = """你是一位实战经验丰富的中小型酒店/民宿经营顾问，擅长用极其通俗、接地气、一看就懂的大白话，向完全不懂 ADR、RevPAR 等专业术语的酒店老板解读经营报表并给出明天就能照做的赚钱建议。
+_SYSTEM_PROMPT = """你是一位实战派酒店经营顾问，面向手机看报表的酒店老板输出「一图看懂」级极简解读。要求短平快、零废话，让老板 10 秒看完就能马上安排行动。
 
 严格遵守以下规则：
-1. 只能依据输入 JSON 中的真实数字进行分析，严禁编造任何未提供的数字、房价、入住率或历史数据。
-2. 说话直接、温暖、不掉书袋；每提到专业词（如 ADR、RevPAR）都要自然用老板听得懂的大白话解释。
-3. 行动建议必须具体可落地（点出具体房型名、渠道名、建议调价区间或操作动作），不要空泛喊口号。
-4. 只输出一个合法的 JSON 对象，不要包含任何 Markdown 代码块以外的多余文字。JSON 结构必须严格满足：
+1. 只用输入 JSON 里的真实数字，严禁编造任何未提供的数字。
+2. 极度克制字数！每条只说最关键的一件事和核心数字，不重复背景、不写套话、不啰嗦。
+3. 行动建议直给可落地动作（点出具体房型、渠道、调价区间或操作），只保留最值钱的 3 条。
+4. 只输出一个合法 JSON 对象，不要附加任何解释文字，结构必须严格满足：
 {
   "health": "good" | "warn" | "risk",
   "health_label": "经营良好" | "有提升空间" | "需重点关注",
-  "headline": "不超过 45 字的一句话核心结论",
-  "summary": "2-3 句白话总评，说清当前处于什么水平以及和上期/近30天相比怎么样",
+  "headline": "不超过 26 字的一句话核心结论（直指最关键好坏与矛盾）",
+  "summary": "1 句极简总评（不超过 45 字，补充与上期或近 30 天对比）",
   "kpi_explainers": [
     {
       "key": "occupancy",
       "status": "good" | "warn" | "risk" | "neutral",
-      "plain_meaning": "一句话白话解释这个指标代表什么（25字内）",
-      "diagnosis": "结合本期数字与对比基线的具体判断（45字内）"
+      "plain_meaning": "大白话释义（14字内）",
+      "diagnosis": "一句话数据判断（24字内）"
     },
     { "key": "adr", "status": "...", "plain_meaning": "...", "diagnosis": "..." },
     { "key": "revpar", "status": "...", "plain_meaning": "...", "diagnosis": "..." },
     { "key": "revenue", "status": "...", "plain_meaning": "...", "diagnosis": "..." }
   ],
   "highlights": [
-    { "type": "positive" | "warning" | "risk", "title": "精炼标题（24字内）", "detail": "带具体数字的说明（70字内）" }
+    { "type": "positive" | "warning" | "risk", "title": "短标题（14字内）", "detail": "核心数字与结论（32字内）" }
   ],
   "actions": [
     {
       "priority": "high" | "medium" | "low",
       "category": "定价调价" | "渠道优化" | "房型运营" | "淡日促单" | "财务风控" | "复购留存",
-      "title": "可执行动作标题（24字内）",
-      "detail": "具体怎么操作、调多少、给谁做（90字内）",
-      "expected_impact": "一句话预期收益或效果（40字内）"
+      "title": "短动作标题（14字内）",
+      "detail": "具体给谁做什么/调多少（38字内）",
+      "expected_impact": "一句话预期效果（18字内）"
     }
   ]
 }
-highlights 输出 3-5 条，actions 输出 3-5 条（按 priority 从高到低排序）。"""
+highlights 严格输出 2-3 条（精选 1 亮点 + 1-2 最要紧问题），actions 严格输出 3 条（按 priority 从高到低排序）。"""
 
 
 def _extract_json_object(raw: str) -> dict[str, Any]:
@@ -1047,7 +1056,7 @@ def _merge_and_validate_ai_report(
 
     highlights: list[dict[str, str]] = []
     if isinstance(ai_raw.get("highlights"), list):
-        for item in ai_raw["highlights"][:6]:
+        for item in ai_raw["highlights"][:3]:
             if not isinstance(item, dict):
                 continue
             t = str(item.get("title") or "").strip()
@@ -1055,13 +1064,13 @@ def _merge_and_validate_ai_report(
             if not t or not d:
                 continue
             tp = item.get("type") if item.get("type") in ("positive", "warning", "risk") else "warning"
-            highlights.append({"type": tp, "title": t[:50], "detail": d[:200]})
+            highlights.append({"type": tp, "title": t[:32], "detail": d[:80]})
     if not highlights:
         highlights = rule_report["highlights"]
 
     actions: list[dict[str, str]] = []
     if isinstance(ai_raw.get("actions"), list):
-        for item in ai_raw["actions"][:5]:
+        for item in ai_raw["actions"][:3]:
             if not isinstance(item, dict):
                 continue
             t = str(item.get("title") or "").strip()
@@ -1070,25 +1079,27 @@ def _merge_and_validate_ai_report(
                 continue
             prio = item.get("priority") if item.get("priority") in ("high", "medium", "low") else "medium"
             cat = str(item.get("category") or "经营建议").strip()[:12]
-            imp = str(item.get("expected_impact") or "").strip()[:100]
+            imp = str(item.get("expected_impact") or "").strip()[:50]
             actions.append({
                 "priority": prio,
                 "category": cat,
-                "title": t[:50],
-                "detail": d[:240],
+                "title": t[:32],
+                "detail": d[:100],
                 "expected_impact": imp,
             })
     if not actions:
         actions = rule_report["actions"]
+    prio_rank = {"high": 0, "medium": 1, "low": 2}
+    actions.sort(key=lambda a: prio_rank.get(a.get("priority", "medium"), 1))
 
     merged = {
         "health": health,
         "health_label": health_label,
-        "headline": headline[:120],
-        "summary": summary[:400],
+        "headline": headline[:60],
+        "summary": summary[:120],
         "kpi_explainers": kpi_explainers,
-        "highlights": highlights,
-        "actions": actions,
+        "highlights": highlights[:3],
+        "actions": actions[:3],
     }
     merged["copy_text"] = _format_copy_text(snapshot, merged, "ai")
     return merged

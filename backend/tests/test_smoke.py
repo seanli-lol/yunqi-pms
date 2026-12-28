@@ -3199,7 +3199,8 @@ def test_report_insights_rbac_rule_and_llm_hybrid(monkeypatch):
     assert snap_data["snapshot"]["current"]["revpar"] == summary["revpar"]
     assert snap_data["snapshot"]["current"]["revenue_total"] == summary["revenue_total"]
     assert len(snap_data["report"]["kpi_explainers"]) == 4
-    assert len(snap_data["report"]["actions"]) >= 1
+    assert 1 <= len(snap_data["report"]["highlights"]) <= 3
+    assert 1 <= len(snap_data["report"]["actions"]) <= 3
     assert "经营解读" in snap_data["report"]["copy_text"]
 
     # 单日（今天）自动带出 baseline_7d 与 baseline_30d

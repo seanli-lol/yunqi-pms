@@ -2489,6 +2489,25 @@ textarea.input { height: auto; padding: 12px 14px; resize: vertical; }
   animation: insight-spin .9s linear infinite;
 }
 
+.insight-img-preview-wrap {
+  display: flex;
+  justify-content: center;
+  padding: 6px;
+  border-radius: 12px;
+  background: var(--bg-soft);
+  border: 1px solid var(--hairline-soft);
+  max-height: 68vh;
+  overflow-y: auto;
+}
+.insight-img-preview {
+  display: block;
+  width: 100%;
+  max-width: 440px;
+  height: auto;
+  border-radius: 10px;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.14);
+}
+
 @media (max-width: 640px) {
   .insight-kpi-grid,
   .insight-mini-grid {
