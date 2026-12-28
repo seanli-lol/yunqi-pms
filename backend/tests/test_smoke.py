@@ -3036,3 +3036,120 @@ def test_performance_pagination_aggregates_and_cleanup():
     db.close()
 
 
+def test_dashboard_today_yesterday_occupancy_and_room_types():
+    """仪表盘今日/昨日入住率口径修复与各房型售卖间数统计回归：
+    - 昨日入住、今日退房但尚未办理退房（物理 Room.status=='occupied'）的订单只计入昨日入住率，绝不误计入今日；
+    - 今日确认预订（全日 +1.0、钟点 +0.5）计入今日入住率与对应房型售卖间数；
+    - 仪表盘今日/昨日入住率、已售间数、今日营收与 /api/reports/summary 100% 一致，且各房型售卖之和等于当日总已售。
+    """
+    from datetime import date, timedelta
+    from app.routers.auth import _login_attempts
+
+    _login_attempts.clear()
+    h = _headers(_login("zhouqi")["token"])
+    today = date.today()
+    yesterday = today - timedelta(days=1)
+    tomorrow = today + timedelta(days=1)
+
+    rt_list = client.get("/api/room-types", headers=h).json()
+    assert len(rt_list) >= 2
+    rt_a, rt_b = rt_list[0], rt_list[1]
+
+    # 选出昨日->今日空闲房（用于验证「昨日入住尚未退房但物理 occupied 不应污染今日」）
+    avail_yest = client.get(
+        "/api/rooms/available",
+        params={"room_type_id": rt_a["id"], "check_in": yesterday.isoformat(), "check_out": today.isoformat(),
+                "include_dirty": 1},
+        headers=h,
+    ).json()
+    avail_today_a = client.get(
+        "/api/rooms/available",
+        params={"room_type_id": rt_a["id"], "check_in": today.isoformat(), "check_out": tomorrow.isoformat(),
+                "include_dirty": 1},
+        headers=h,
+    ).json()
+    avail_today_b = client.get(
+        "/api/rooms/available",
+        params={"room_type_id": rt_b["id"], "check_in": today.isoformat(), "check_out": tomorrow.isoformat(),
+                "include_dirty": 1},
+        headers=h,
+    ).json()
+    assert avail_yest and avail_today_a and avail_today_b
+
+    rm_yest = avail_yest[0]
+    rm_today_a = next((x for x in avail_today_a if x["id"] != rm_yest["id"]), avail_today_a[0])
+    rm_today_b = avail_today_b[0]
+
+    dash_before = client.get("/api/dashboard", headers=h).json()
+    rt_today_before = {x["room_type_id"]: x for x in dash_before["room_type_sales_today"]}
+    rt_yest_before = {x["room_type_id"]: x for x in dash_before["room_type_sales_yesterday"]}
+
+    # 1) 昨日入住、今日预离且保持 checked_in（物理 Room.status='occupied'）
+    r_y = client.post("/api/reservations", headers=h, json={
+        "guest_name": "昨住未退客", "guest_phone": "13900098801",
+        "room_id": rm_yest["id"], "check_in": yesterday.isoformat(), "check_out": today.isoformat(),
+        "rate": 200.0, "status": "confirmed",
+    })
+    assert r_y.status_code == 200, r_y.text
+    rid_y = r_y.json()["id"]
+    ci_y = client.post(f"/api/reservations/{rid_y}/check-in", headers=h, json={"room_id": rm_yest["id"]})
+    assert ci_y.status_code == 200, ci_y.text
+
+    dash_mid = client.get("/api/dashboard", headers=h).json()
+    # 关键断言：昨日已售 +1.0，而今日已售与今日入住率保持不变（不再被物理 occupied 误算！）
+    assert dash_mid["sold_yesterday"] == dash_before["sold_yesterday"] + 1.0
+    assert dash_mid["sold_today"] == dash_before["sold_today"]
+    assert dash_mid["occupancy_today"] == dash_before["occupancy_today"]
+    assert dash_mid["revenue_today"] == dash_before["revenue_today"]
+    rt_yest_mid = {x["room_type_id"]: x for x in dash_mid["room_type_sales_yesterday"]}
+    assert rt_yest_mid[rt_a["id"]]["sold"] == rt_yest_before[rt_a["id"]]["sold"] + 1.0
+    assert rt_yest_mid[rt_a["id"]]["overnight"] == rt_yest_before[rt_a["id"]]["overnight"] + 1
+
+    # 2) 今日全日房 +1.0（rt_a）与今日钟点房 +0.5（rt_b）
+    r_ta = client.post("/api/reservations", headers=h, json={
+        "guest_name": "今日全日客", "guest_phone": "13900098802",
+        "room_id": rm_today_a["id"], "check_in": today.isoformat(), "check_out": tomorrow.isoformat(),
+        "rate": 220.0, "status": "confirmed",
+    })
+    assert r_ta.status_code == 200, r_ta.text
+    rid_ta = r_ta.json()["id"]
+
+    r_tb = client.post("/api/reservations", headers=h, json={
+        "guest_name": "今日钟点客", "guest_phone": "13900098803",
+        "room_id": rm_today_b["id"], "check_in": today.isoformat(),
+        "stay_type": "hourly", "hours": 3, "rate": 30.0, "total_amount": 90.0, "status": "confirmed",
+    })
+    assert r_tb.status_code == 200, r_tb.text
+    rid_tb = r_tb.json()["id"]
+
+    dash_after = client.get("/api/dashboard", headers=h).json()
+    sm_today = client.get(
+        f"/api/reports/summary?from_date={today.isoformat()}&to_date={today.isoformat()}", headers=h
+    ).json()
+    sm_yest = client.get(
+        f"/api/reports/summary?from_date={yesterday.isoformat()}&to_date={yesterday.isoformat()}", headers=h
+    ).json()
+
+    assert dash_after["sold_today"] == dash_before["sold_today"] + 1.5
+    assert dash_after["occupancy_today"] == sm_today["occupancy"]
+    assert dash_after["sold_today"] == sm_today["sold_nights"]
+    assert dash_after["revenue_today"] == sm_today["revenue_total"]
+    assert dash_after["occupancy_yesterday"] == sm_yest["occupancy"]
+    assert dash_after["sold_yesterday"] == sm_yest["sold_nights"]
+
+    rt_today_after = {x["room_type_id"]: x for x in dash_after["room_type_sales_today"]}
+    assert rt_today_after[rt_a["id"]]["sold"] == rt_today_before[rt_a["id"]]["sold"] + 1.0
+    assert rt_today_after[rt_a["id"]]["overnight"] == rt_today_before[rt_a["id"]]["overnight"] + 1
+    assert rt_today_after[rt_b["id"]]["sold"] == rt_today_before[rt_b["id"]]["sold"] + 0.5
+    assert rt_today_after[rt_b["id"]]["hourly"] == rt_today_before[rt_b["id"]]["hourly"] + 1
+    assert round(sum(x["sold"] for x in dash_after["room_type_sales_today"]), 2) == dash_after["sold_today"]
+    assert round(sum(x["sold"] for x in dash_after["room_type_sales_yesterday"]), 2) == dash_after["sold_yesterday"]
+
+    # 清理测试数据
+    assert client.post(f"/api/reservations/{rid_y}/check-out", headers=h,
+                       json={"force": True, "payments": []}).status_code == 200
+    assert client.post(f"/api/reservations/{rid_ta}/cancel", headers=h).status_code == 200
+    assert client.post(f"/api/reservations/{rid_tb}/cancel", headers=h).status_code == 200
+
+
+

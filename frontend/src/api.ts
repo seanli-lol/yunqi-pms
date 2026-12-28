@@ -410,8 +410,26 @@ export interface Guest {
   stay_count: number; total_spend: number; last_stay: string | null
   history?: { reservation_id: number; room_number: string; check_in: string; check_out: string; status: string; amount: number }[]
 }
+export interface DashRoomTypeSale {
+  room_type_id: number
+  name: string
+  total_rooms: number
+  sold: number
+  overnight: number
+  hourly: number
+}
 export interface DashData {
-  occupancy_today: number; occupied: number; total_rooms: number
+  occupancy_today: number
+  sold_today: number
+  overnight_today?: number
+  hourly_today?: number
+  room_type_sales_today?: DashRoomTypeSale[]
+  occupancy_yesterday: number
+  sold_yesterday: number
+  overnight_yesterday?: number
+  hourly_yesterday?: number
+  room_type_sales_yesterday?: DashRoomTypeSale[]
+  occupied: number; total_rooms: number
   arrivals: number; arrivals_ready: number; departures: number
   overdue_departures?: number
   unpaid_count: number; unpaid_amount: number; pending_confirm: number
@@ -419,6 +437,7 @@ export interface DashData {
   maintenance_count: number
   revenue_today: number; revenue_room: number; revenue_other: number
   today_label: string
+  yesterday_label?: string
   arrival_items: Reservation[]
   departure_items: Reservation[]
   unpaid_items: Reservation[]

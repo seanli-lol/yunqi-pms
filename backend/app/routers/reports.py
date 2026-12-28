@@ -84,6 +84,9 @@ def _aggregate_report(db: Session, hotel_id: int, frm: date, to: date):
     day_room_cents: dict[date, int] = {d: 0 for d in dates}
     day_other_cents: dict[date, int] = {d: 0 for d in dates}
     day_half_nights: dict[date, int] = {d: 0 for d in dates}
+    day_type_half_nights: dict[date, dict[int, int]] = {d: {} for d in dates}
+    day_type_overnight: dict[date, dict[int, int]] = {d: {} for d in dates}
+    day_type_hourly: dict[date, dict[int, int]] = {d: {} for d in dates}
     type_room_cents: dict[int, int] = {}
     type_half_nights: dict[int, int] = {}
 
@@ -128,13 +131,22 @@ def _aggregate_report(db: Session, hotel_id: int, frm: date, to: date):
         if eff_out <= frm or r.check_in >= end_excl:
             continue
         daily_cents = _split_room_charge_by_day(r, rc_by_res.get(r.id, []))
-        weight_half = 1 if r.stay_type == "hourly" else 2
+        is_hourly = r.stay_type == "hourly"
+        weight_half = 1 if is_hourly else 2
         for d, cents in daily_cents.items():
             if frm <= d <= to:
                 day_room_cents[d] += cents
                 day_half_nights[d] += weight_half
                 type_room_cents[r.room_type_id] = type_room_cents.get(r.room_type_id, 0) + cents
                 type_half_nights[r.room_type_id] = type_half_nights.get(r.room_type_id, 0) + weight_half
+                dt_half = day_type_half_nights[d]
+                dt_half[r.room_type_id] = dt_half.get(r.room_type_id, 0) + weight_half
+                if is_hourly:
+                    dt_hr = day_type_hourly[d]
+                    dt_hr[r.room_type_id] = dt_hr.get(r.room_type_id, 0) + 1
+                else:
+                    dt_ov = day_type_overnight[d]
+                    dt_ov[r.room_type_id] = dt_ov.get(r.room_type_id, 0) + 1
 
     start_dt = datetime.combine(frm, datetime.min.time())
     end_dt = datetime.combine(end_excl, datetime.min.time())
@@ -166,6 +178,9 @@ def _aggregate_report(db: Session, hotel_id: int, frm: date, to: date):
         "day_room_cents": day_room_cents,
         "day_other_cents": day_other_cents,
         "day_half_nights": day_half_nights,
+        "day_type_half_nights": day_type_half_nights,
+        "day_type_overnight": day_type_overnight,
+        "day_type_hourly": day_type_hourly,
         "type_room_cents": type_room_cents,
         "type_half_nights": type_half_nights,
         "room_total": money(sum(day_room_cents.values()) / 100),
@@ -339,9 +354,9 @@ def dashboard(hotel_id: int | None = None,
     require_roles(user, _REPORT_ROLES, "无权限查看仪表盘")
     hid = resolve_hotel_id(db, user, hotel_id)
     today = date.today()
+    yesterday = today - timedelta(days=1)
     rooms = db.query(Room).filter(Room.hotel_id == hid).all()
     total = len(rooms)
-    occupied = len([r for r in rooms if r.status == "occupied"])
     maintenance = len([r for r in rooms if r.status == "maintenance"])
 
     arrivals = db.query(Reservation).filter(
@@ -362,11 +377,21 @@ def dashboard(hotel_id: int | None = None,
     pending_count = db.query(Reservation).filter(
         Reservation.hotel_id == hid, Reservation.status == "pending").count()
 
-    # 今日营收（与经营报表同源：房费按住期分摊、杂费按发生日，统计 confirmed/checked_in/checked_out）
-    agg = _aggregate_report(db, hid, today, today)
-    room_rev = agg["room_total"]
-    other_rev = agg["other_total"]
+    # 今日/昨日入住率、各房型售卖间数与今日营收（与经营报表唯一聚合源 100% 同源：
+    # 统计 confirmed/checked_in/checked_out 在有效住期 [check_in, _effective_out) 的售卖间夜，
+    # 彻底修复此前按物理 Room.status=='occupied' 误将昨日未退房客计入今日入住率的 Bug）
+    agg = _aggregate_report(db, hid, yesterday, today)
+    room_rev = money(agg["day_room_cents"][today] / 100)
+    other_rev = money(agg["day_other_cents"][today] / 100)
     revenue_today = money(room_rev + other_rev)
+    sold_today = agg["day_half_nights"][today] / 2
+    sold_yesterday = agg["day_half_nights"][yesterday] / 2
+    occupancy_today = round(sold_today / total * 100, 1) if total else 0
+    occupancy_yesterday = round(sold_yesterday / total * 100, 1) if total else 0
+    overnight_today = sum(agg["day_type_overnight"][today].values())
+    hourly_today = sum(agg["day_type_hourly"][today].values())
+    overnight_yesterday = sum(agg["day_type_overnight"][yesterday].values())
+    hourly_yesterday = sum(agg["day_type_hourly"][yesterday].values())
 
     # 未结清账单（SQL 下推过滤：汇总只返回 1 行数字，卡片列表 LIMIT 3，不再把全部历史已结清订单拉入 Python）
     charge_sq = (
@@ -440,8 +465,29 @@ def dashboard(hotel_id: int | None = None,
     guests = ({g.id: g for g in db.query(Guest).filter(Guest.id.in_(guest_ids)).all()}
               if guest_ids else {})
     rooms_map = {r.id: r for r in rooms}
-    types_map = {t.id: t for t in db.query(RoomType).filter(RoomType.hotel_id == hid).all()}
+    types_list = db.query(RoomType).filter(RoomType.hotel_id == hid).order_by(RoomType.id).all()
+    types_map = {t.id: t for t in types_list}
+    type_room_counts: dict[int, int] = {}
+    for rm in rooms:
+        type_room_counts[rm.room_type_id] = type_room_counts.get(rm.room_type_id, 0) + 1
     channels = {c.id: c for c in db.query(Channel).filter(Channel.hotel_id == hid).all()}
+
+    def _day_room_type_sales(d: date) -> list[dict]:
+        dt_half = agg["day_type_half_nights"][d]
+        dt_ov = agg["day_type_overnight"][d]
+        dt_hr = agg["day_type_hourly"][d]
+        return [
+            {
+                "room_type_id": t.id,
+                "name": t.name,
+                "total_rooms": type_room_counts.get(t.id, 0),
+                "sold": dt_half.get(t.id, 0) / 2,
+                "overnight": dt_ov.get(t.id, 0),
+                "hourly": dt_hr.get(t.id, 0),
+            }
+            for t in types_list
+            if type_room_counts.get(t.id, 0) > 0 or dt_half.get(t.id, 0) > 0
+        ]
 
     def res_brief(r: Reservation):
         g = guests.get(r.guest_id)
@@ -467,8 +513,17 @@ def dashboard(hotel_id: int | None = None,
     departure_items = [res_brief(r) for r in departures[:3]]
 
     return {
-        "occupancy_today": round(occupied / total * 100) if total else 0,
-        "occupied": occupied, "total_rooms": total,
+        "occupancy_today": occupancy_today,
+        "sold_today": sold_today,
+        "overnight_today": overnight_today,
+        "hourly_today": hourly_today,
+        "room_type_sales_today": _day_room_type_sales(today),
+        "occupancy_yesterday": occupancy_yesterday,
+        "sold_yesterday": sold_yesterday,
+        "overnight_yesterday": overnight_yesterday,
+        "hourly_yesterday": hourly_yesterday,
+        "room_type_sales_yesterday": _day_room_type_sales(yesterday),
+        "occupied": sold_today, "total_rooms": total,
         "arrivals": len(arrivals), "arrivals_ready": len(arrivals),
         "departures": departures_today_count,
         "overdue_departures": overdue_departures_count,
@@ -483,4 +538,5 @@ def dashboard(hotel_id: int | None = None,
         "departure_items": departure_items,
         "unpaid_items": [res_brief(r) for r in unpaid_top],
         "today_label": f"{today.month}月{today.day}日",
+        "yesterday_label": f"{yesterday.month}月{yesterday.day}日",
     }

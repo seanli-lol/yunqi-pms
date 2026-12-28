@@ -8,7 +8,7 @@ import { api, fmtMoney, todayIso, type ReportOverview } from '../api'
 import { DateRangeInput, DateRangePopover, useDateRangePicker } from '../datePicker'
 import { PageHead, Segmented, Spinner, useToast } from '../ui'
 
-type Preset = '1' | '3' | '7' | '30' | 'month' | 'custom'
+type Preset = 'yesterday' | 'today' | '7' | '30' | 'month' | 'custom'
 
 /* ---- 图表配色：一律走 CSS 变量，深浅主题自动跟随 ----
    Recharts 的 tick/contentStyle 需要真实色值，但 var() 在 SVG 属性里可用，
@@ -35,7 +35,8 @@ function shiftDays(iso: string, n: number): string {
 export default function Reports() {
   const toast = useToast()
   const today = todayIso()
-  const [preset, setPreset] = useState<Preset>('1')
+  const yesterday = shiftDays(today, -1)
+  const [preset, setPreset] = useState<Preset>('yesterday')
   const [cFrom, setCFrom] = useState(shiftDays(today, -29))
   const [cTo, setCTo] = useState(today)
   const [applied, setApplied] = useState<{ from: string; to: string }>({ from: shiftDays(today, -29), to: today })
@@ -58,8 +59,8 @@ export default function Reports() {
   })
 
   const range = (() => {
-    if (preset === '1') return { from: today, to: today, label: `统计周期：今天（${today}）` }
-    if (preset === '3') return { from: shiftDays(today, -2), to: today, label: '统计周期：近 3 天' }
+    if (preset === 'yesterday') return { from: yesterday, to: yesterday, label: `统计周期：昨天（${yesterday}）` }
+    if (preset === 'today') return { from: today, to: today, label: `统计周期：今天（${today}）` }
     if (preset === '7') return { from: shiftDays(today, -6), to: today, label: '统计周期：近 7 天' }
     if (preset === 'month') {
       const [y, m] = today.split('-').map(Number)
@@ -87,7 +88,7 @@ export default function Reports() {
             <Segmented
               value={preset}
               options={[
-                { key: '1', label: '今天' }, { key: '3', label: '近 3 天' },
+                { key: 'yesterday', label: '昨天' }, { key: 'today', label: '今天' },
                 { key: '7', label: '近 7 天' }, { key: '30', label: '近 30 天' },
                 { key: 'month', label: '本月' }, { key: 'custom', label: '自定义' },
               ]}

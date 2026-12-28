@@ -1,8 +1,69 @@
 import { useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
-import { api, fmtMoney, maskPhone, todayIso, type DashData } from '../api'
+import { api, fmtMoney, todayIso, type DashData, type DashRoomTypeSale } from '../api'
 import { useAuth } from '../auth'
 import { Badge, PageHead, Spinner, Stat } from '../ui'
+
+function fmtSold(n: number): string {
+  return Number.isInteger(n) ? String(n) : String(Number(n.toFixed(1)))
+}
+
+function OccupancyCard({
+  title, dateLabel, occupancy, sold, overnight, hourly, totalRooms, roomTypes,
+}: {
+  title: string
+  dateLabel?: string
+  occupancy: number
+  sold: number
+  overnight: number
+  hourly: number
+  totalRooms: number
+  roomTypes: DashRoomTypeSale[]
+}) {
+  return (
+    <div className="card stat dash-occ-card">
+      <div className="dash-occ-top">
+        <div className="dash-occ-main">
+          <div className="stat-label dash-occ-label">
+            <span>{title}</span>
+            {dateLabel && <span className="dash-occ-date">{dateLabel}</span>}
+          </div>
+          <div className="stat-value">
+            {occupancy}<span className="unit">%</span>
+          </div>
+        </div>
+        <div className="dash-occ-meta">
+          <div>已售 <b>{fmtSold(sold)}</b> ／ 总客房 <b>{totalRooms}</b> 间</div>
+          {hourly > 0 && (
+            <div className="dash-occ-hourly">全日 {overnight} 间 · 钟点 {hourly} 单</div>
+          )}
+        </div>
+      </div>
+      {roomTypes.length > 0 && (
+        <div className="dash-rt-grid">
+          {roomTypes.map(rt => (
+            <div
+              key={rt.room_type_id}
+              className={`dash-rt-item${rt.sold === 0 ? ' is-zero' : ''}`}
+              title={
+                rt.hourly > 0
+                  ? `${rt.name}：全日 ${rt.overnight} 间 + 钟点 ${rt.hourly} 单（折算 0.5 间夜/单），共 ${rt.total_rooms} 间`
+                  : `${rt.name}：已售 ${fmtSold(rt.sold)} 间 / 共 ${rt.total_rooms} 间`
+              }
+            >
+              <span className="dash-rt-name">{rt.name}</span>
+              <span className="dash-rt-val">
+                <b>{fmtSold(rt.sold)}</b>
+                <span className="dash-rt-total">/{rt.total_rooms}间</span>
+                {rt.hourly > 0 && <span className="dash-rt-tag">含{rt.hourly}钟</span>}
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
 
 export default function Dashboard() {
   const nav = useNavigate()
@@ -31,8 +92,30 @@ export default function Dashboard() {
         }
       />
 
-      <div className="stats">
-        <Stat label="今日入住率" value={data.occupancy_today} unit="%" sub={<>在住 <b>{data.occupied}</b> ／ 总客房 <b>{data.total_rooms}</b> 间</>} />
+      <div className="dash-occ-grid">
+        <OccupancyCard
+          title="今日入住率"
+          dateLabel={data.today_label}
+          occupancy={data.occupancy_today}
+          sold={data.sold_today ?? data.occupied}
+          overnight={data.overnight_today ?? 0}
+          hourly={data.hourly_today ?? 0}
+          totalRooms={data.total_rooms}
+          roomTypes={data.room_type_sales_today ?? []}
+        />
+        <OccupancyCard
+          title="昨日入住率"
+          dateLabel={data.yesterday_label}
+          occupancy={data.occupancy_yesterday ?? 0}
+          sold={data.sold_yesterday ?? 0}
+          overnight={data.overnight_yesterday ?? 0}
+          hourly={data.hourly_yesterday ?? 0}
+          totalRooms={data.total_rooms}
+          roomTypes={data.room_type_sales_yesterday ?? []}
+        />
+      </div>
+
+      <div className="stats stats-3 mt-16">
         <Stat label="今日抵店" value={data.arrivals} sub={<><b>{data.arrivals_ready}</b> 位可办理入住</>} />
         <Stat
           label="今日离店"

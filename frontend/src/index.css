@@ -330,6 +330,49 @@ a.topbar-icon:hover { text-decoration: none; }
 
 .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; }
 .stats.stats-2 { grid-template-columns: repeat(2, 1fr); }
+.stats.stats-3 { grid-template-columns: repeat(3, 1fr); }
+
+/* 仪表盘：今日/昨日入住率及各房型售卖明细 */
+.dash-occ-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.dash-occ-card { display: flex; flex-direction: column; }
+.dash-occ-top {
+  display: flex; align-items: flex-end; justify-content: space-between;
+  gap: 12px; flex-wrap: wrap;
+}
+.dash-occ-label { display: inline-flex; align-items: center; gap: 6px; }
+.dash-occ-date { font-size: 12px; color: var(--text-tertiary); font-variant-numeric: tabular-nums; }
+.dash-occ-meta {
+  text-align: right; font-size: 12.5px; color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums; line-height: 1.5;
+}
+.dash-occ-meta b { font-weight: 600; color: var(--text-primary); }
+.dash-occ-hourly { font-size: 11.5px; color: var(--text-tertiary); margin-top: 2px; }
+.dash-rt-grid {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px;
+  margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--hairline-soft);
+}
+.dash-rt-item {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 6px 10px; border-radius: 10px; background: var(--bg-secondary);
+  font-size: 12.5px; min-width: 0;
+}
+.dash-rt-item.is-zero { opacity: 0.85; }
+.dash-rt-name {
+  color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; min-width: 0;
+}
+.dash-rt-val {
+  display: inline-flex; align-items: baseline; gap: 2px; flex-shrink: 0;
+  font-variant-numeric: tabular-nums; color: var(--text-primary);
+}
+.dash-rt-val b { font-weight: 600; font-size: 13.5px; }
+.dash-rt-item.is-zero .dash-rt-val b { color: var(--text-tertiary); font-weight: 500; }
+.dash-rt-total { font-size: 11.5px; color: var(--text-tertiary); }
+.dash-rt-tag {
+  margin-left: 3px; padding: 0 5px; border-radius: 999px;
+  font-size: 10.5px; line-height: 16px; font-weight: 500;
+  background: var(--accent-tint); color: var(--accent-deep);
+}
 .stat { padding: 20px 24px; min-width: 0; }
 .stat-btn {
   display: block; width: 100%; text-align: left; font: inherit; color: inherit;
@@ -1756,6 +1799,8 @@ textarea.input { height: auto; padding: 12px 14px; resize: vertical; }
 @media (max-width: 1023px) {
   .main { padding: 28px 28px 60px; }
   .stats { grid-template-columns: repeat(2, 1fr); }
+  .stats.stats-3 { grid-template-columns: repeat(3, 1fr); }
+  .dash-occ-grid { grid-template-columns: 1fr; }
 
   /* ≤1023（平板/手机）：导航独占第二行，7 项一律换行不折叠。
      一行放不下时靠 flex-wrap 折到第二行，不给横向滚动条（滚动=看不见=等于折叠）。
@@ -1811,6 +1856,10 @@ textarea.input { height: auto; padding: 12px 14px; resize: vertical; }
   .main { padding: 20px 16px 40px; }
   .page-title { font-size: 24px; }
   .stats { grid-template-columns: repeat(2, 1fr); gap: 10px; }
+  .stats.stats-3 { grid-template-columns: repeat(2, 1fr); }
+  .stats.stats-3 > :last-child { grid-column: 1 / -1; }
+  .dash-occ-grid { grid-template-columns: 1fr; gap: 10px; }
+  .dash-occ-meta { text-align: left; }
   .stat { padding: 16px; }
   .stat-value { font-size: 26px; }
   .form-row { grid-template-columns: 1fr; }
